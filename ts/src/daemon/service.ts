@@ -197,14 +197,21 @@ export function resolveHerdrEnv(
   );
 }
 
-export function renderUnit(exe: string, home: string, pathEnvVal: string, herdr: HerdrEnv): string {
+export function renderUnit(
+  exe: string,
+  home: string,
+  pathEnvVal: string,
+  herdr: HerdrEnv,
+  script?: string | null,
+): string {
   const env = quoteUnit(`QUAQUA_HOME=${home}`);
   const pathEnv = quoteUnit(`PATH=${pathEnvVal}`);
   const sessionEnv = quoteUnit(`HERDR_SESSION=${herdr.session}`);
   const socketEnv = quoteUnit(`HERDR_SOCKET_PATH=${herdr.socket}`);
+  const execCmd = script ? `${quoteUnit(exe)} ${quoteUnit(script)} daemon` : `${quoteUnit(exe)} daemon`;
   return (
     `[Unit]\nDescription=quaqua farm daemon\n\n` +
-    `[Service]\nExecStart=${quoteUnit(exe)} daemon\n` +
+    `[Service]\nExecStart=${execCmd}\n` +
     `Environment=${env}\nEnvironment=${pathEnv}\nEnvironment=${sessionEnv}\nEnvironment=${socketEnv}\n` +
     `Restart=on-failure\nRestartSec=5\n\n` +
     `[Install]\nWantedBy=default.target\n`
@@ -295,6 +302,7 @@ export interface LaunchdConfig {
 
 export interface ServiceSpec {
   exe: string;
+  script?: string | null;
   workspace: string;
   path: string;
   herdr: HerdrEnv;
@@ -348,6 +356,9 @@ function xmlEscape(s: string): string {
 }
 
 export function renderPlist(label: string, spec: ServiceSpec): string {
+  const scriptLine = spec.script
+    ? `\n    <string>${xmlEscape(spec.script)}</string>`
+    : "";
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -356,7 +367,7 @@ export function renderPlist(label: string, spec: ServiceSpec): string {
   <string>${xmlEscape(label)}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${xmlEscape(spec.exe)}</string>
+    <string>${xmlEscape(spec.exe)}</string>${scriptLine}
     <string>daemon</string>
   </array>
   <key>EnvironmentVariables</key>
@@ -494,7 +505,7 @@ export class Service {
 
   render(spec: ServiceSpec): string {
     return this.platform === "systemd"
-      ? renderUnit(spec.exe, spec.workspace, spec.path, spec.herdr)
+      ? renderUnit(spec.exe, spec.workspace, spec.path, spec.herdr, spec.script)
       : renderPlist(this.name, spec);
   }
 
@@ -618,13 +629,18 @@ export function installWith(
   herdr: HerdrEnv,
 ): string {
   const exe = process.execPath;
+  const rawScript = process.argv[1];
+  const script =
+    rawScript && rawScript.length > 0 && path.resolve(rawScript) !== path.resolve(exe)
+      ? path.resolve(rawScript)
+      : null;
   const workspace = path.resolve(path.dirname(runsDir));
   const pathVal =
     process.env.PATH && process.env.PATH.length > 0
       ? process.env.PATH
       : `${process.env.HOME ?? ""}/.local/bin:${process.env.HOME ?? ""}/.cargo/bin:/usr/local/bin:/usr/bin:/bin`;
   const log = path.join(runsDir, DAEMON_LOG);
-  return installAt(svc, args, { exe, workspace, path: pathVal, herdr, log });
+  return installAt(svc, args, { exe, script, workspace, path: pathVal, herdr, log });
 }
 
 export async function installResolved(
