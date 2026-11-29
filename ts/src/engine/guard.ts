@@ -40,13 +40,74 @@ function workflowBodyStart(code: string, afterDeclaration: number, isClass: bool
   }
 }
 
+function maskNonCode(source: string): { code: string; structural: string } {
+  const code = source.split("");
+  const structural = source.split("");
+  let pos = 0;
+
+  function mask(start: number, end: number, keepString: boolean): void {
+    for (let i = start; i < end; i++) {
+      if (source[i] === "\n" || source[i] === "\r") continue;
+      structural[i] = " ";
+      if (!keepString) code[i] = " ";
+    }
+  }
+
+  function scanTemplate(): void {
+    let start = pos++;
+    while (pos < source.length) {
+      const char = source[pos++];
+      if (char === "\\") {
+        if (pos < source.length) pos++;
+      } else if (char === "\x60") {
+        break;
+      } else if (char === "$" && source[pos] === "{") {
+        mask(start, pos, false);
+        pos++;
+        scanCode(true);
+        start = pos;
+      }
+    }
+    mask(start, pos, false);
+  }
+
+  function scanCode(templateExpression: boolean): void {
+    let braces = 0;
+    while (pos < source.length) {
+      const start = pos;
+      const char = source[pos++];
+      if (char === "'" || char === '"') {
+        while (pos < source.length) {
+          const next = source[pos++];
+          if (next === char) break;
+          if (next === "\\" && pos < source.length) pos++;
+        }
+        mask(start, pos, true);
+      } else if (char === "/" && source[pos] === "/") {
+        while (pos < source.length && source[pos] !== "\r" && source[pos] !== "\n") pos++;
+        mask(start, pos, false);
+      } else if (char === "/" && source[pos] === "*") {
+        const end = source.indexOf("*/", pos + 1);
+        pos = end === -1 ? source.length : end + 2;
+        mask(start, pos, false);
+      } else if (char === "\x60") {
+        pos = start;
+        scanTemplate();
+      } else if (templateExpression) {
+        if (char === "{") braces++;
+        else if (char === "}" && braces-- === 0) return;
+      }
+    }
+  }
+
+  scanCode(false);
+  return { code: code.join(""), structural: structural.join("") };
+}
+
 export function scanSourceForDeterminismViolations(source: string, fileLabel: string): DeterminismViolation[] {
   const violations: DeterminismViolation[] = [];
   const lines = source.split(/\r?\n/);
-  const mask = (text: string) => text.replace(/[^\r\n]/g, " ");
-  const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|(['"\x60])(?:\\[\s\S]|(?!\1)[^\\])*\1/g,
-    text => text.startsWith("/") ? mask(text) : text);
-  const structural = code.replace(/(['"\x60])(?:\\[\s\S]|(?!\1)[^\\])*\1/g, mask);
+  const { code, structural } = maskNonCode(source);
 
   const add = (offset: number, pattern: string) => {
     const line = code.slice(0, offset).split("\n").length;

@@ -267,3 +267,18 @@ test("guard skips inline generic types before opening a workflow body", () => {
   expect(scanSourceForDeterminismViolations(source, "inline-types.ts").map(v => [v.line, v.forbiddenPattern]))
     .toEqual([[2, "Date.now"], [5, "Math.random"]]);
 });
+
+test("guard scans template interpolations but not escaped interpolations or raw text", () => {
+  const source = [
+    "class Bad implements Workflow<State, string> {",
+    "  step() {",
+    '    const text = `Date.now() and \\${Math.random()}`;',
+    '    return `value: ${({ nested: `${',
+    '      Date.now()',
+    '    }` }).nested} / ${Math.random()}`;',
+    "  }",
+    "}",
+  ].join("\n");
+  expect(scanSourceForDeterminismViolations(source, "templates.ts").map(v => [v.line, v.forbiddenPattern]))
+    .toEqual([[5, "Date.now"], [6, "Math.random"]]);
+});
