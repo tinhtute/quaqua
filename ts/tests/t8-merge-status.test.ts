@@ -134,16 +134,17 @@ describe("merge queue", () => {
     expect(git("branch", "--list", "qq-merge-*")).toBe("");
   });
 
-  it("verifies the candidate's signature without requiring a signed merge commit", async () => {
+  it.each([false, true])("verifies the candidate with merge commit signing set to %s", async (signMerge) => {
     const { git, base, request } = repository();
-    const key = join(ws.root, "test-signing-key");
-    const allowed = join(ws.root, "allowed-signers");
+    const key = join(request.repo, ".git", "test-signing-key");
+    const allowed = join(request.repo, ".git", "allowed-signers");
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key]);
     writeFileSync(allowed, `test@example.invalid ${readFileSync(`${key}.pub`, "utf8")}`);
     git("config", "extensions.worktreeConfig", "true");
     git("config", "--worktree", "gpg.format", "ssh");
-    git("config", "--worktree", "gpg.ssh.allowedSignersFile", allowed);
-    git("config", "--worktree", "user.signingKey", key);
+    git("config", "--worktree", "gpg.ssh.allowedSignersFile", ".git/allowed-signers");
+    git("config", "--worktree", "user.signingKey", ".git/test-signing-key");
+    git("config", "--worktree", "commit.gpgSign", String(signMerge));
     const policy = join(ws.root, "signature-policy");
     writeFileSync(policy, "[merge]\n\tverifySignatures = true\n");
     git("config", "--worktree", "includeIf.onbranch:demo-integ.path", policy);
@@ -158,6 +159,7 @@ describe("merge queue", () => {
     git("switch", "demo-integ");
     const [result] = await run({ ...checked, entries: [{ branch: "candidate", sha: signed }] });
     expect(git("rev-list", "--parents", "-1", "HEAD")).toBe(`${result?.head} ${base} ${signed}`);
+    expect(git("show", "-s", "--format=%G?", "HEAD")).toBe(signMerge ? "G" : "N");
   });
 
   it("uses valid branch names that contain equals signs", async () => {

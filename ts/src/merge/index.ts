@@ -185,12 +185,14 @@ async function checkAt(dir: string, command: string, head: string): Promise<bool
 async function mergeConfig(dir: string): Promise<[string, string][]> {
   const out = await git(dir, ["config", "--null", "--get-regexp", "^(merge|gpg)\\.|^(commit\\.gpgsign|user\\.signingkey)$"]);
   if (out.code !== 0 && out.code !== 1) throw operational("cannot read integration merge policy");
-  return out.stdout.split("\0").filter(Boolean).map((entry) => {
+  const config = out.stdout.split("\0").filter(Boolean).map((entry): [string, string] => {
     const separator = entry.indexOf("\n");
-    if (separator === -1) return [entry, "true"];
-    const key = entry.slice(0, separator);
-    const value = entry.slice(separator + 1);
-    const sshFile = key === "gpg.ssh.allowedsignersfile" || key === "gpg.ssh.revocationfile";
+    return separator === -1 ? [entry, "true"] : [entry.slice(0, separator), entry.slice(separator + 1)];
+  });
+  const ssh = config.findLast(([key]) => key === "gpg.format")?.[1] === "ssh";
+  return config.map(([key, value]) => {
+    const sshKeyFile = ssh && key === "user.signingkey" && !/^(?:key::|ssh-)/.test(value);
+    const sshFile = sshKeyFile || key === "gpg.ssh.allowedsignersfile" || key === "gpg.ssh.revocationfile";
     const relative = value && !isAbsolute(value) && !value.startsWith("~") && !value.startsWith("%(prefix)/");
     return [key, sshFile && relative ? resolvePath(dir, value) : value];
   });
