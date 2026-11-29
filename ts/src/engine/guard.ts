@@ -16,9 +16,29 @@ export class DeterminismViolation {
 }
 
 const forbiddenModules = /^(?:node:)?(?:fs(?:\/promises)?|child_process|process|net|tls|http2?|https|dgram)$/;
-const workflowDeclaration = /\bimplements\b[^;{]*\bWorkflow\b[^;{]*\{|\b(?:const|let|var)\s+\w+\s*:\s*Workflow\s*<[^;]*?>\s*=\s*\{/g;
+const workflowDeclaration = /\b(implements)\s+|\b(?:const|let|var)\s+\w+\s*:\s*Workflow\s*(?=<)/g;
 const forbiddenGlobals = /\b(?:process\.|Date\.now\b|new\s+Date\s*\(\s*\)|Math\.random\b|fetch\s*\()/g;
 const importBinding = /(?:\bimport\s+([^;"']+?)\s+from\s*|\b(?:require|import)\s*\(\s*)(['"])([^'"]+)\2/g;
+
+function workflowBodyStart(code: string, afterDeclaration: number, isClass: boolean): number | undefined {
+  let typeDepth = 0;
+  for (let pos = afterDeclaration; pos < code.length; pos++) {
+    const char = code[pos];
+    if (char === "<") typeDepth++;
+    else if (char === ">" && typeDepth > 0 && code[pos - 1] !== "=") typeDepth--;
+    else if (typeDepth === 0) {
+      if (char === ";" || char === "}") return undefined;
+      if (isClass && char === "{") {
+        return /\bWorkflow\b/.test(code.slice(afterDeclaration, pos)) ? pos + 1 : undefined;
+      }
+      if (!isClass && char === "=") {
+        const brace = /^\s*\{/.exec(code.slice(pos + 1));
+        return brace ? pos + 1 + brace[0].length : undefined;
+      }
+      if (!isClass && char === "{") return undefined;
+    }
+  }
+}
 
 export function scanSourceForDeterminismViolations(source: string, fileLabel: string): DeterminismViolation[] {
   const violations: DeterminismViolation[] = [];
@@ -36,7 +56,8 @@ export function scanSourceForDeterminismViolations(source: string, fileLabel: st
   const imports = [...code.matchAll(importBinding)].filter(match =>
     forbiddenModules.test(match[3]!) && structural[match.index] === code[match.index]);
   for (const declaration of structural.matchAll(workflowDeclaration)) {
-    const start = declaration.index + declaration[0].length;
+    const start = workflowBodyStart(structural, declaration.index + declaration[0].length, declaration[1] !== undefined);
+    if (start === undefined) continue;
     let depth = 1;
     let end = start;
     for (; end < structural.length && depth > 0; end++) {

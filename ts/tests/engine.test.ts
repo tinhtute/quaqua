@@ -251,3 +251,19 @@ test("guard reports filesystem, subprocess and network access in workflows, not 
   )).toEqual([]);
   expect(scanDirectoryForDeterminismViolations(fileURLToPath(new URL("../src", import.meta.url)))).toEqual([]);
 });
+
+test("guard skips inline generic types before opening a workflow body", () => {
+  const source = [
+    "class Bad implements Workflow<{ a: { nested: number }; f: () => number }, number> {",
+    "  step() { return Date.now(); }",
+    "}",
+    "const bad: Workflow<{ a: { nested: number }; f: () => number }, number> = {",
+    "  step() { return Math.random(); },",
+    "};",
+    "class Ordinary implements NotWorkflow<{ a: number }> {",
+    "  time() { return Date.now(); }",
+    "}",
+  ].join("\n");
+  expect(scanSourceForDeterminismViolations(source, "inline-types.ts").map(v => [v.line, v.forbiddenPattern]))
+    .toEqual([[2, "Date.now"], [5, "Math.random"]]);
+});
