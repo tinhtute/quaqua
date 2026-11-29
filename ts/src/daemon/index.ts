@@ -92,6 +92,8 @@ export * from "./watch.js";
 
 /** Default socket wait when checking if a daemon is already up. */
 const PING_TIMEOUT_MS = 1_000;
+/** Maximum buffered bytes for a single newline-delimited RPC request. */
+const MAX_REQUEST_BYTES = 1024 * 1024;
 
 /**
  * Verbs that a Principal caller (same UID as the daemon, outside any agent pane)
@@ -511,13 +513,22 @@ export class Daemon implements DaemonHost, VerbRegistry {
   }
 
   private async handleConnection(conn: net.Socket, ctx: FullDaemonCtx): Promise<void> {
+    conn.pause();
     conn.setEncoding("utf8");
     let buffer = "";
 
     const peer = await this.authenticatePeer(conn);
+    if (peer.kind === "error") {
+      if (!conn.destroyed) {
+        conn.end(`${JSON.stringify(errResponse(peer.err))}\n`);
+      }
+      return;
+    }
 
     await new Promise<void>((resolve) => {
+      let aborted = false;
       const processLine = async (line: string): Promise<void> => {
+        if (aborted) return;
         const trimmed = line.trim();
         if (!trimmed) return;
         let resp: RpcResponse;
@@ -540,7 +551,20 @@ export class Daemon implements DaemonHost, VerbRegistry {
 
       let chain = Promise.resolve();
       conn.on("data", (chunk: string) => {
+        if (aborted) return;
         buffer += chunk;
+        if (Buffer.byteLength(buffer, "utf8") > MAX_REQUEST_BYTES) {
+          aborted = true;
+          buffer = "";
+          if (!conn.destroyed) {
+            conn.end(
+              `${JSON.stringify(errResponse(new RpcError(BAD_REQUEST, "request exceeds maximum allowed size")))}\n`,
+            );
+            conn.destroy();
+          }
+          resolve();
+          return;
+        }
         let idx: number;
         while ((idx = buffer.indexOf("\n")) !== -1) {
           const line = buffer.slice(0, idx);
@@ -550,6 +574,7 @@ export class Daemon implements DaemonHost, VerbRegistry {
       });
 
       conn.on("end", () => {
+        if (aborted) return;
         if (buffer.trim().length > 0) {
           const rest = buffer;
           buffer = "";
@@ -564,6 +589,8 @@ export class Daemon implements DaemonHost, VerbRegistry {
       conn.on("error", () => {
         resolve();
       });
+
+      conn.resume();
     });
   }
 
