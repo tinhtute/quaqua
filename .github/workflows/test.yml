@@ -145,6 +145,33 @@ jobs:
       - name: install smoke (mods/cos-memory/tests/install_smoke.sh)
         run: bash mods/cos-memory/tests/install_smoke.sh
 
+  ts:
+    name: TypeScript engine tests (ts/)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+
+      - name: npm ci
+        run: npm ci
+
+      - name: npm run typecheck
+        run: npm run typecheck
+
+      - name: npm run build
+        run: npm run build
+
+      - name: npm test
+        run: npm test
+
   # Lints .github/workflows/*.yml itself. Separate job so a lint failure never
   # hides the test result, and the two are required independently.
   #

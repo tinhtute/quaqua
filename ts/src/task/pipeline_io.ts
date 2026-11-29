@@ -193,8 +193,13 @@ function checkKinds(db: DatabaseSync, builder: string, reviewer: string): void {
   try { checkReviewPair(db, builder, reviewer); } catch (error) { throw new RpcError("same_model", errorMessage(error)); }
 }
 
-function approveResume(ctx: FullDaemonCtx, id: string, caller: string | null | undefined): void {
-  const denied = (why: string) => new RpcError("refused", `resume ${id}: ${why}`);
+function approveControl(
+  ctx: FullDaemonCtx,
+  id: string,
+  caller: string | null | undefined,
+  action: "cancel" | "resume",
+): void {
+  const denied = (why: string) => new RpcError("refused", `${action} ${id}: ${why}`);
   if (!caller) throw denied("no caller named");
   const actor = resolve(ctx.db, caller);
   if (!actor) throw denied(`${caller} is not an active agent`);
@@ -218,10 +223,11 @@ function pipelineHandler(deps: PipelineDeps): FullVerbHandler {
       const id = `pipeline:${cancel ?? resume}`;
       if (!ctx.supervisor.isRunning(id)) throw new RpcError("not_found", `${id} is not running`);
       if (cancel !== null) {
+        approveControl(ctx, id, req.caller, "cancel");
         ctx.supervisor.signal(id, PIPELINE_KIND, "cancel", null);
         return { workflow: id, cancelled: true };
       }
-      approveResume(ctx, id, req.caller);
+      approveControl(ctx, id, req.caller, "resume");
       const rounds = (args as { rounds?: unknown }).rounds;
       const n = typeof rounds === "number" && Number.isSafeInteger(rounds) && rounds >= 0 ? rounds : null;
       if (n === 0) throw bad("--rounds must be an integer >= 1");

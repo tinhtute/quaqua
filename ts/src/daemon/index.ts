@@ -2,6 +2,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { resolve as resolveActor } from "../authority/policy.js";
 import type {
   DaemonHost,
   FileLockHandle,
@@ -240,6 +241,39 @@ export class Daemon implements DaemonHost, VerbRegistry {
       const name = strArg(req.args, "name");
       const payload: JsonValue =
         "payload" in argsObj ? ((argsObj.payload as JsonValue | undefined) ?? null) : null;
+      const isPipelineControl =
+        id.startsWith("pipeline:") &&
+        (source === "pipeline" || name === "cancel" || name === "resume");
+      if (isPipelineControl || req.caller != null) {
+        const denied = (why: string) => new RpcError("refused", `signal ${id}: ${why}`);
+        if (!req.caller) throw denied("no caller named");
+        const actor = resolveActor(ctx.db, req.caller);
+        if (!actor) throw denied(`${req.caller} is not an active agent`);
+        if (isPipelineControl) {
+          if (actor.role === "peer") {
+            throw denied(`${req.caller} is a peer; only CoS, Supervisor, or project Lead may signal ${name}`);
+          }
+          if (actor.role === "lead") {
+            const first = ctx.store.journal().loadEvents(id, 1).find((e) => e.kind === "workflow_started");
+            let projectId: number | null = null;
+            if (first) {
+              try {
+                const parsed = JSON.parse(first.payload_json) as { input?: { project_id?: unknown } };
+                if (typeof parsed.input?.project_id === "number") {
+                  projectId = parsed.input.project_id;
+                }
+              } catch {
+                // fall through to refusal
+              }
+            }
+            if (projectId === null || projectId !== actor.projectId) {
+              throw denied(`${req.caller} leads another project`);
+            }
+          }
+        } else if (actor.role === "peer" && (name === "cancel" || name === "resume")) {
+          throw denied(`${req.caller} is a peer; cannot send ${name}`);
+        }
+      }
       try {
         ctx.supervisor.signal(id, source, name, payload);
         return { delivered: true, signaled: true, id, workflow: id };

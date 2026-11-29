@@ -112,12 +112,19 @@ async function findWorktree(repo: string, integRef: string): Promise<string | un
 }
 
 export const INTEG_CHECK_CMD = "cargo check --workspace --locked";
+export const TS_INTEG_CHECK_CMD = "npm ci && npm test";
+export const TS_SUBDIR_INTEG_CHECK_CMD = "cd ts && npm ci && npm test";
 
 export async function resolveCheck(explicit: string | null | undefined, integ: string, target: string): Promise<string | undefined> {
   if (explicit != null) return explicit.trim() ? explicit : undefined;
   if (!integ.endsWith("-integ")) return undefined;
   const cargo = await stat(join(target, "Cargo.toml")).catch(() => undefined);
-  return cargo?.isFile() ? INTEG_CHECK_CMD : undefined;
+  if (cargo?.isFile()) return INTEG_CHECK_CMD;
+  const tsLock = await stat(join(target, "ts", "package-lock.json")).catch(() => undefined);
+  if (tsLock?.isFile()) return TS_SUBDIR_INTEG_CHECK_CMD;
+  const rootLock = await stat(join(target, "package-lock.json")).catch(() => undefined);
+  if (rootLock?.isFile()) return TS_INTEG_CHECK_CMD;
+  return undefined;
 }
 
 async function clean(dir: string, trackedOnly = false): Promise<boolean> {
