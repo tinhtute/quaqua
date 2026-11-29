@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { stateMail, type AgentState } from "../bus/index.js";
 import type { HerdrClient } from "../herdr/index.js";
 import type { Supervisor } from "./supervisor.js";
 import type { FullDaemonCtx } from "./types.js";
@@ -16,7 +17,7 @@ const SPAWN_GRACE_MS = 30_000;
 export const EXIT_DEBOUNCE_SEC = 30.0;
 const SWEEP_MIN_MS = 10;
 
-export type AgentState = "stalled" | "blocked" | "done" | "exited";
+export type { AgentState } from "../bus/index.js";
 
 export interface WatchHandle {
   readonly done: Promise<void>;
@@ -24,35 +25,10 @@ export interface WatchHandle {
 }
 
 export interface WatchDeps {
-  stateMail(ctx: FullDaemonCtx, name: string, role: string, state: AgentState, detail: string): void;
+  stateMail(ctx: FullDaemonCtx, name: string, role: string, state: AgentState, detail: string): void | Promise<void>;
 }
 
-export function defaultStateMail(
-  ctx: FullDaemonCtx,
-  name: string,
-  role: string,
-  state: AgentState,
-  detail: string,
-): void {
-  const body = `${role} ${name} is ${state}${detail}`;
-  try {
-    ctx.store.withConn((db) => {
-      db.prepare(
-        "INSERT INTO mail (sender, recipient, kind, body, created_ms) VALUES (?, ?, ?, ?, ?)",
-      ).run("daemon", "cos", "state", body.slice(0, 4096), Date.now());
-    });
-  } catch {
-    // best-effort mail
-  }
-  if (state !== "done") {
-    const sound = state === "blocked" ? "request" : "info";
-    void ctx.herdr
-      .notificationShow(`quaqua: ${role} ${name} ${state}`, body.slice(0, 512), sound)
-      .catch(() => {
-        // best-effort desktop alert
-      });
-  }
-}
+export const defaultStateMail = stateMail;
 
 export const DEFAULT_WATCH_DEPS: WatchDeps = {
   stateMail: defaultStateMail,
@@ -305,7 +281,7 @@ export function stateSweeper(
             missing.delete(name);
             gone.add(name);
             seen.delete(name);
-            deps.stateMail(ctx, name, role, "exited", "");
+            await deps.stateMail(ctx, name, role, "exited", "");
           }
           continue;
         }
@@ -320,14 +296,14 @@ export function stateSweeper(
           if (status === "working" && !prev.stalled && Date.now() - prev.sinceMs >= stallMs) {
             prev.stalled = true;
             const detail = ` (no status change for ${Math.floor(stallMs / 1000)}s)`;
-            deps.stateMail(ctx, name, role, "stalled", detail);
+            await deps.stateMail(ctx, name, role, "stalled", detail);
           }
         } else {
           seen.set(name, { status, sinceMs: Date.now(), stalled: false });
           if (status === "blocked") {
-            deps.stateMail(ctx, name, role, "blocked", "");
+            await deps.stateMail(ctx, name, role, "blocked", "");
           } else if (status === "done") {
-            deps.stateMail(ctx, name, role, "done", "");
+            await deps.stateMail(ctx, name, role, "done", "");
           }
         }
       }
