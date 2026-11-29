@@ -268,6 +268,19 @@ test("guard skips inline generic types before opening a workflow body", () => {
     .toEqual([[2, "Date.now"], [5, "Math.random"]]);
 });
 
+test("guard recognizes Workflow only as a directly implemented interface", () => {
+  const source = [
+    "class Adapter implements Wrapper<Workflow<State, number>> {",
+    "  time() { return Date.now(); }",
+    "}",
+    "class Actual implements Wrapper<{ a: number }>, engine.Workflow<State, number> {",
+    "  step() { return Date.now(); }",
+    "}",
+  ].join("\n");
+  expect(scanSourceForDeterminismViolations(source, "implemented-interface.ts").map(v => [v.line, v.forbiddenPattern]))
+    .toEqual([[5, "Date.now"]]);
+});
+
 test("guard scans template interpolations but not escaped interpolations or raw text", () => {
   const source = [
     "class Bad implements Workflow<State, string> {",

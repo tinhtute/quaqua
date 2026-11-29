@@ -17,19 +17,24 @@ export class DeterminismViolation {
 
 const forbiddenModules = /^(?:node:)?(?:fs(?:\/promises)?|child_process|process|net|tls|http2?|https|dgram)$/;
 const workflowDeclaration = /\b(implements)\s+|\b(?:const|let|var)\s+\w+\s*:\s*Workflow\s*(?=<)/g;
+const workflowInterface = /^\s*(?:[\w$]+\s*\.\s*)*Workflow(?=\s*(?:<|$))/;
 const forbiddenGlobals = /\b(?:process\.|Date\.now\b|new\s+Date\s*\(\s*\)|Math\.random\b|fetch\s*\()/g;
 const importBinding = /(?:\bimport\s+([^;"']+?)\s+from\s*|\b(?:require|import)\s*\(\s*)(['"])([^'"]+)\2/g;
 
 function workflowBodyStart(code: string, afterDeclaration: number, isClass: boolean): number | undefined {
   let typeDepth = 0;
+  let interfaceStart = afterDeclaration;
+  let implementsWorkflow = false;
   for (let pos = afterDeclaration; pos < code.length; pos++) {
     const char = code[pos];
     if (char === "<") typeDepth++;
     else if (char === ">" && typeDepth > 0 && code[pos - 1] !== "=") typeDepth--;
     else if (typeDepth === 0) {
       if (char === ";" || char === "}") return undefined;
-      if (isClass && char === "{") {
-        return /\bWorkflow\b/.test(code.slice(afterDeclaration, pos)) ? pos + 1 : undefined;
+      if (isClass && (char === "," || char === "{")) {
+        implementsWorkflow ||= workflowInterface.test(code.slice(interfaceStart, pos));
+        if (char === "{") return implementsWorkflow ? pos + 1 : undefined;
+        interfaceStart = pos + 1;
       }
       if (!isClass && char === "=") {
         const brace = /^\s*\{/.exec(code.slice(pos + 1));
