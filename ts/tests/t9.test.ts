@@ -13,6 +13,7 @@ import { openDb } from "../src/db/index.js";
 import { JOURNAL_SCHEMA_SQL } from "../src/engine/journal_sqlite.js";
 import { StaticPeerCredProvider } from "../src/identity/peer.js";
 import { CODE_LOOKUP_TOOLS, codeLookupConfig, enabledTools, zbrainCheck } from "../src/kb/index.js";
+import { compactHint } from "../src/memory/drift.js";
 import { extractPrincipleCitations, loadPlaybooks, parsePlaybook } from "../src/playbook/index.js";
 import { call, createRequest, responseIntoResult } from "../src/rpc/index.js";
 import { inject, setFor } from "../src/skills/index.js";
@@ -201,7 +202,8 @@ describe("T9 retention loops and local tools", () => {
     db.prepare("UPDATE schedule SET next_due_ms = ? WHERE name = ?").run(now, SENSORS_JOB);
     expect(await tickAt(ws.runsDir(), now)).toEqual([]);
     expect(readFileSync(full, "utf8")).toBe("Verdict: model-only finding\n");
-    expect(readFileSync(path.join(reports, `audit-sensors-${hour}.md`), "utf8")).toContain("Verdict: clean");
+    expect(readFileSync(path.join(reports, "sensors", `audit-${hour}.md`), "utf8")).toContain("Verdict: clean");
+    expect(compactHint(ws.root, false)).toContain(`- ${full}`);
   });
 
   it("flags unresolved pipelines and missing mail citations without hiding live findings", async () => {
@@ -227,7 +229,7 @@ describe("T9 retention loops and local tools", () => {
     const relocated = path.join(ws.root, "relocated");
     renameSync(ws.runsDir(), relocated);
     expect(await tickAt(relocated, now)).toEqual([]);
-    const report = readFileSync(path.join(ws.root, "reports", `audit-sensors-${dateHour(new Date(now))}.md`), "utf8");
+    const report = readFileSync(path.join(ws.root, "reports", "sensors", `audit-${dateHour(new Date(now))}.md`), "utf8");
     expect(report).toContain("runs/pipeline-port.md: status disputed");
     expect(report).toContain("handoff cites 'runs/missing.md' that does not exist");
     expect(report).not.toContain("handoff cites 'runs/pipeline-port.md' that does not exist");
