@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -93,4 +94,35 @@ it("resumes a persisted wait and stops on a fatal structured error while the age
     { reason: "auth-or-quota", retryable: false, retries: 0, harness_exhausted: false });
   expect(fs.readFileSync(path.join(runsDir, ".task.elapsed"), "utf8")).toBe("15\n");
   expect(fs.existsSync(errorPath(runsDir, name))).toBe(false);
+});
+
+it("recognizes worktree progress beyond the default subprocess buffer", async () => {
+  const worktree = path.join(ws.root, "repo");
+  fs.mkdirSync(worktree);
+  const git = (...args: string[]) => execFileSync("git", ["-C", worktree, ...args]);
+  git("init", "-q");
+  const tracked = path.join(worktree, "file.txt");
+  fs.writeFileSync(tracked, "original\n");
+  git("add", "file.txt");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  const prefix = ("x".repeat(100) + "\n").repeat(12_000);
+  fs.writeFileSync(tracked, prefix + "first\n");
+
+  const runsDir = ws.runsDir(), name = "task", report = path.join(runsDir, "task.md");
+  const herdr = new FakeHerdr();
+  await herdr.agentStart(name, "pi", herdr.seedPane("main"), 1000);
+  herdr.setStatus(name, "starting");
+  let now = 1;
+  const sleepMs = vi.fn(() => {
+    if (now === 1) {
+      fs.writeFileSync(tracked, prefix + "second\n");
+      now += 600;
+    } else {
+      fs.writeFileSync(report, "Outcome: COMPLETE\n## Lessons\nnone\n");
+    }
+  });
+  await expect(wait(herdr, { nowSec: () => now, sleepMs },
+    { name, runsDir, report, worktree, budgetSec: 1000, pollMs: 5000, retryBaseMs: 60000, retryMax: 4, journal: vi.fn() },
+    { resumeCap: () => 0 })).resolves.toBe(Exit.ReportReady);
+  expect(sleepMs).toHaveBeenCalledTimes(2);
 });

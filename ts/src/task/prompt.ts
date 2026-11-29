@@ -367,7 +367,7 @@ function diffHash(worktree?: string): string {
   if (worktree === undefined) return "";
   const hash = createHash("sha256");
   for (const args of [["status", "--porcelain"], ["diff", "HEAD"]]) {
-    const result = spawnSync("git", ["-C", worktree, ...args]);
+    const result = spawnSync("git", ["-C", worktree, ...args], { maxBuffer: Infinity });
     if (result.stdout) hash.update(result.stdout).update("\0");
   }
   return hash.digest("hex");
