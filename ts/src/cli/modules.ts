@@ -232,8 +232,8 @@ const installPipeline: Install = (registry, daemon) => {
     runsDir: daemon.runsDir(),
     graph: taskGraph,
     review: reviewContract,
-    watch() {
-      // Report watches are attached by the daemon's watch loop when active.
+    watch(workflow, filePath) {
+      daemon.watchReport(workflow, filePath);
     },
     async existingPane(name) {
       return (await existingPane(daemon.herdr(), name)) ?? null;

@@ -147,6 +147,8 @@ export class Daemon implements DaemonHost, VerbRegistry {
   private readonly liveHooks: LiveHook[] = [];
   private _serviceEnabled = false;
   private _shutdownFn: (() => void) | null = null;
+  private _watchReportFn: ((workflow: string, filePath: string) => void) | null = null;
+  private readonly _pendingReportWatches: Array<[string, string]> = [];
   private readonly opts: DaemonOptions;
 
   constructor(runsDir: string, opts: DaemonOptions = {}) {
@@ -212,6 +214,15 @@ export class Daemon implements DaemonHost, VerbRegistry {
   /** Triggers clean in-process shutdown of an active `serve()` call. */
   requestShutdown(): void {
     this._shutdownFn?.();
+  }
+
+  /** Arms a report-file watcher for a workflow (queues if called before `serve()`). */
+  watchReport(workflow: string, filePath: string): void {
+    if (this._watchReportFn) {
+      this._watchReportFn(workflow, filePath);
+    } else {
+      this._pendingReportWatches.push([workflow, filePath]);
+    }
   }
 
   private registerCoreVerbs(): void {
@@ -426,6 +437,11 @@ export class Daemon implements DaemonHost, VerbRegistry {
       store.rememberReportWatch(workflow, filePath, Date.now());
       watches.push(watchReport(filePath, workflow, supervisor, abort.signal));
     };
+    this._watchReportFn = spawnReportWatch;
+    while (this._pendingReportWatches.length > 0) {
+      const [wf, fp] = this._pendingReportWatches.shift()!;
+      spawnReportWatch(wf, fp);
+    }
 
     const ctx: FullDaemonCtx = {
       runsDir: this._runsDir,
