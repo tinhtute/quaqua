@@ -1,5 +1,5 @@
-import { parse as parseToml } from "smol-toml";
 import type { JsonValue } from "../rpc/index.js";
+import { parseLosslessDates } from "./datetime.js";
 
 export const ROLES = ["cos", "supervisor", "lead", "peer"] as const;
 export const COS_ROLE = "cos";
@@ -150,7 +150,7 @@ function json(value: unknown): JsonValue {
 
 export function parseDocument(text: string): Record<string, unknown> {
   try {
-    return parseToml(text);
+    return parseLosslessDates(text);
   } catch (err) {
     throw new ConfigError("team.toml: " + (err instanceof Error ? err.message : String(err)));
   }

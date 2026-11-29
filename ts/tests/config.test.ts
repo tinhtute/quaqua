@@ -193,6 +193,33 @@ describe("config", () => {
     expect(snapshot(db)).toEqual(before);
   });
 
+  it("matches Rust's tagged datetime settings without losing nanoseconds", () => {
+    const source = [
+      "[timers]",
+      "at = 1979-05-27 07:32:00.1234567891z",
+      "same_as_text = '1979-05-27T07:32:00.123456789Z'",
+      "sample = [1979-05-27, 10:30, { at = 10:30:01.00001, label = 'at = 1999-01-01' }]",
+      'note = """',
+      "at = 1999-01-01",
+      '"""',
+      "[timers.1979-05-27]",
+      "sample = 5 # at = 1999-01-01",
+      "",
+    ].join("\n");
+    const date = (value: string) => ({ $__toml_private_datetime: value });
+    config.seed(db, source);
+    expect(config.setting(db, "timers.at")).toEqual(date("1979-05-27T07:32:00.123456789Z"));
+    expect(config.setting(db, "timers.same_as_text")).toBe("1979-05-27T07:32:00.123456789Z");
+    expect(config.setting(db, "timers.sample")).toEqual([
+      date("1979-05-27"), date("10:30"), { at: date("10:30:01.00001"), label: "at = 1999-01-01" },
+    ]);
+    expect(config.setting(db, "timers.note")).toBe("at = 1999-01-01\n");
+    expect(config.setting(db, "timers.1979-05-27")).toEqual({ sample: 5 });
+    expect(config.exportToml(db)).toContain('"$__toml_private_datetime" = "1979-05-27T07:32:00.123456789Z"');
+    expect(config.diff(db, source)).toBe("no differences");
+    expect(() => config.importConfig(db, "[timers]\nat = 1979-02-30")).toThrow("invalid datetime");
+  });
+
   it("uses explicit CoS launch settings and diagnoses missing and invalid keys", () => {
     expect(() => config.cosLaunch(db)).toThrow(/quaqua config set roles\.cos\.harness <harness>[\s\S]+roles\.cos\.model <model>[\s\S]+roles\.cos\.effort <effort>/);
     config.seed(db, config.ENGINE_DEFAULT);

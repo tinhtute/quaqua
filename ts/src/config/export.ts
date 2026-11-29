@@ -3,6 +3,7 @@ import { stringify, type TomlTable, type TomlValue } from "smol-toml";
 import { migrate } from "../db/index.js";
 import { workspaceAsset } from "../init/assets.js";
 import type { JsonValue } from "../rpc/index.js";
+import { TomlDatetime } from "./datetime.js";
 import { ACTIVE_PROFILE, entries, invalid, isTable, parseDocument, SETTING_SECTIONS } from "./parse.js";
 import { baseRoster, onCostCap, purposes, reviewers, seed, setting, storedHarnesses, storedProfiles, topology } from "./store.js";
 
@@ -91,6 +92,7 @@ export function exportToml(db: DatabaseSync): string {
 }
 
 function display(v: unknown): string {
+  if (v instanceof TomlDatetime) return v.value;
   if (Array.isArray(v)) return "[" + v.map(display).join(", ") + "]";
   if (isTable(v)) return "{ " + entries(v).map(([k, x]) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k)) + " = " + display(x)).join(", ") + " }";
   if (typeof v === "number" && !Number.isFinite(v)) return Number.isNaN(v) ? "nan" : v < 0 ? "-inf" : "inf";
