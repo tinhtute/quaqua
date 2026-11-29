@@ -231,7 +231,29 @@ describe("config", () => {
     expect(config.execConfig(db, ["validate"], ws.runsDir())).toContain(
       "1 stored value(s) differ from team.toml",
     );
-    expect(config.conflicts(db, edited)).toEqual([["timers.at", "10:30:00.123456789", "10:30:00.123456788"]]);
+    expect(config.conflicts(db, edited)).toEqual([[
+      "timers.at",
+      '{ "$__toml_private_datetime" = "10:30:00.123456789" }',
+      '{ "$__toml_private_datetime" = "10:30:00.123456788" }',
+    ]]);
+  });
+
+  it("requires --yes when a datetime tag in exported TOML is edited even to an equivalent spelling", () => {
+    const source = "[timers]\nat = 10:30:00.1\n";
+    config.seed(db, source);
+    expect(config.importConfig(db, source.replace(".1", ".100"))).toEqual([0, []]);
+    const edited = config.exportToml(db).replace("10:30:00.1", "10:30:00.100");
+    const before = snapshot(db);
+
+    expect(() => config.importConfig(db, edited)).toThrow("nothing written, rerun with --yes");
+    expect(snapshot(db)).toEqual(before);
+    expect(config.importConfig(db, edited, true)[1]).toEqual([[
+      "timers.at",
+      '{ "$__toml_private_datetime" = "10:30:00.1" }',
+      '{ "$__toml_private_datetime" = "10:30:00.100" }',
+    ]]);
+    expect(config.setting(db, "timers.at")).toEqual({ $__toml_private_datetime: "10:30:00.100" });
+    expect(config.conflicts(db, source).map(([key]) => key)).toEqual(["timers.at"]);
   });
 
   it("uses explicit CoS launch settings and diagnoses missing and invalid keys", () => {

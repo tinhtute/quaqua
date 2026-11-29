@@ -91,20 +91,16 @@ export function exportToml(db: DatabaseSync): string {
   }
 }
 
-function datetimeValue(v: unknown): string | undefined {
-  if (v instanceof TomlDatetime) return v.value;
-  if (isTable(v) && Object.keys(v).length === 1 && typeof v[DATETIME_FIELD] === "string") {
-    try {
-      return new TomlDatetime(v[DATETIME_FIELD]).value;
-    } catch {
-      return undefined;
-    }
-  }
+function comparisonValue(v: unknown): unknown {
+  return v instanceof TomlDatetime ? v.toJSON() : v;
 }
 
-function display(v: unknown): string {
-  const date = datetimeValue(v);
-  if (date !== undefined) return date;
+function isDatetimeEncoding(v: Record<string, unknown>): boolean {
+  return Object.keys(v).length === 1 && typeof v[DATETIME_FIELD] === "string";
+}
+
+function display(value: unknown): string {
+  const v = comparisonValue(value);
   if (Array.isArray(v)) return "[" + v.map(display).join(", ") + "]";
   if (isTable(v)) return "{ " + entries(v).map(([k, x]) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k)) + " = " + display(x)).join(", ") + " }";
   if (typeof v === "number" && !Number.isFinite(v)) return Number.isNaN(v) ? "nan" : v < 0 ? "-inf" : "inf";
@@ -112,11 +108,10 @@ function display(v: unknown): string {
 }
 
 function flatten(t: Record<string, unknown>, prefix = "", out = new Map<string, string>()): Map<string, string> {
-  for (const [k, v] of entries(t)) {
+  for (const [k, raw] of entries(t)) {
     const key = prefix ? prefix + "." + k : k;
-    const date = datetimeValue(v);
-    if (date !== undefined) out.set(key, date);
-    else if (isTable(v)) flatten(v, key, out);
+    const v = comparisonValue(raw);
+    if (isTable(v) && !isDatetimeEncoding(v)) flatten(v, key, out);
     else out.set(key, display(v));
   }
   return out;
