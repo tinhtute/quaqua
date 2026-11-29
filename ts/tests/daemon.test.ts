@@ -236,14 +236,20 @@ describe("daemon peer gate & caller.lookup", () => {
       }));
       const { socket, stop } = await startTestDaemon(d);
 
-      // Principal can call read verbs like daemon.ping & workflow.list.
-      const ping = responseIntoResult(await call(socket, createRequest("daemon.ping", null)));
+      // Principal can call read verbs like ping, daemon.ping, & status.
+      const ping = responseIntoResult(await call(socket, createRequest("ping", null)));
       expect((ping as Record<string, unknown>).ok).toBe(true);
+      const status = responseIntoResult(await call(socket, createRequest("status", null)));
+      expect((status as Record<string, unknown>).workflows).toEqual([]);
 
-      // Principal is refused on non-read verbs with agent_only.
+      // Principal is refused on non-read verbs (including stop/daemon.stop) with agent_only.
       const writeAttempt = await call(socket, createRequest("echo.caller", null));
       expect(writeAttempt.ok).toBe(false);
       expect(writeAttempt.error?.code).toBe(AGENT_ONLY);
+
+      const stopAttempt = await call(socket, createRequest("daemon.stop", null));
+      expect(stopAttempt.ok).toBe(false);
+      expect(stopAttempt.error?.code).toBe(AGENT_ONLY);
 
       // Switch peer to CoS pane.
       currentCaller = "cos";
@@ -260,9 +266,7 @@ describe("daemon peer gate & caller.lookup", () => {
       currentPane = "pane-7";
       expect(await lookupCaller(ws.runsDir())).toEqual({ kind: "other", name: "lead-7" });
 
-      // Clean up via Principal (daemon.stop is allowed).
-      currentCaller = PRINCIPAL;
-      currentPane = null;
+      // Clean up via identified agent (Principal cannot stop the daemon).
       await stop();
     } finally {
       ws.cleanup();

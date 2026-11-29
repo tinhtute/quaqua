@@ -97,8 +97,9 @@ const PING_TIMEOUT_MS = 1_000;
  * is allowed to invoke. Every other verb is agent-only and refused with `agent_only`.
  */
 export const PRINCIPAL_READ_VERBS: ReadonlySet<string> = new Set([
+  "ping",
   "daemon.ping",
-  "daemon.stop",
+  "status",
   "workflow.list",
   "workflow.get",
   "agent.list",
@@ -111,7 +112,6 @@ export const PRINCIPAL_READ_VERBS: ReadonlySet<string> = new Set([
   "proposal.get",
   "setting.list",
   "setting.get",
-  "status",
 ]);
 
 export interface DaemonOptions {
@@ -206,16 +206,74 @@ export class Daemon implements DaemonHost, VerbRegistry {
   }
 
   private registerCoreVerbs(): void {
-    this.registerVerb("daemon.ping", () => ({
+    const pingHandler = () => ({
       ok: true,
       pid: process.pid,
       socket: this._socket,
-    }));
-
-    this.registerVerb("daemon.stop", (ctx: FullDaemonCtx) => {
+    });
+    const stopHandler = (ctx: FullDaemonCtx) => {
       ctx.requestShutdown();
       return { stopping: true };
-    });
+    };
+    const signalHandler = (ctx: FullDaemonCtx, req: RpcRequest) => {
+      const argsObj =
+        req.args && typeof req.args === "object" && !Array.isArray(req.args)
+          ? (req.args as Record<string, unknown>)
+          : {};
+      const id =
+        typeof argsObj.workflow === "string"
+          ? argsObj.workflow
+          : typeof argsObj.id === "string"
+            ? argsObj.id
+            : null;
+      if (!id) {
+        throw new RpcError(BAD_REQUEST, "missing string argument 'workflow' (or 'id')");
+      }
+      const source = typeof argsObj.source === "string" ? argsObj.source : "cli";
+      const name = strArg(req.args, "name");
+      const payload: JsonValue =
+        "payload" in argsObj ? ((argsObj.payload as JsonValue | undefined) ?? null) : null;
+      try {
+        ctx.supervisor.signal(id, source, name, payload);
+        return { signaled: true, id, workflow: id };
+      } catch (err) {
+        throw new RpcError(BAD_REQUEST, err instanceof Error ? err.message : String(err));
+      }
+    };
+    const statusHandler = (ctx: FullDaemonCtx, req: RpcRequest): JsonValue => {
+      const argsObj =
+        req.args && typeof req.args === "object" && !Array.isArray(req.args)
+          ? (req.args as Record<string, unknown>)
+          : null;
+      const id =
+        argsObj && typeof argsObj.workflow === "string"
+          ? argsObj.workflow
+          : argsObj && typeof argsObj.id === "string"
+            ? argsObj.id
+            : null;
+      if (id) {
+        const row = ctx.store.workflow(id);
+        if (!row) {
+          throw new RpcError("not_found", `workflow '${id}' not found`);
+        }
+        const snap = ctx.store.journal().loadLatestSnapshot(id);
+        return {
+          ...workflowRowToJson(row),
+          snapshot: snap ? (JSON.parse(snap.state_json) as JsonValue) : null,
+        };
+      }
+      return {
+        workflows: ctx.store.workflows().map(workflowRowToJson),
+      };
+    };
+
+    this.registerVerb("ping", pingHandler);
+    this.registerVerb("daemon.ping", pingHandler);
+    this.registerVerb("stop", stopHandler);
+    this.registerVerb("daemon.stop", stopHandler);
+    this.registerVerb("signal", signalHandler);
+    this.registerVerb("workflow.signal", signalHandler);
+    this.registerVerb("status", statusHandler);
 
     this.registerVerb("workflow.start", async (ctx: FullDaemonCtx, req: RpcRequest) => {
       const kind = strArg(req.args, "kind");
@@ -233,22 +291,6 @@ export class Daemon implements DaemonHost, VerbRegistry {
           throw new RpcError(BAD_REQUEST, msg);
         }
         throw internalError(err);
-      }
-    });
-
-    this.registerVerb("workflow.signal", (ctx: FullDaemonCtx, req: RpcRequest) => {
-      const id = strArg(req.args, "id");
-      const source = strArg(req.args, "source");
-      const name = strArg(req.args, "name");
-      const payload: JsonValue =
-        req.args && typeof req.args === "object" && !Array.isArray(req.args) && "payload" in req.args
-          ? ((req.args as Record<string, JsonValue>).payload ?? null)
-          : null;
-      try {
-        ctx.supervisor.signal(id, source, name, payload);
-        return { signaled: true, id };
-      } catch (err) {
-        throw new RpcError(BAD_REQUEST, err instanceof Error ? err.message : String(err));
       }
     });
 
