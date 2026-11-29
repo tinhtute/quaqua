@@ -1,0 +1,156 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ack, apply, EXPIRY_DAYS, findingId } from "../src/auditor/ack.js";
+import { runAuditor } from "../src/auditor/index.js";
+import { decide, file, taskFromProposal } from "../src/backlog/index.js";
+import { tickAt } from "../src/daemon/schedule.js";
+import { openDb } from "../src/db/index.js";
+import { JOURNAL_SCHEMA_SQL } from "../src/engine/journal_sqlite.js";
+import { CODE_LOOKUP_TOOLS, codeLookupConfig, enabledTools, zbrainCheck } from "../src/kb/index.js";
+import { loadPlaybooks, parsePlaybook } from "../src/playbook/index.js";
+import { inject, setFor } from "../src/skills/index.js";
+import { pullNow, shippedSources } from "../src/source/index.js";
+import { permit, TemplateAgent } from "../src/supervisor/agent.js";
+import { loadRun, SCORE_JOB, scoreNewRuns, scoreRuns } from "../src/supervisor/job.js";
+import { defaults, parseRubrics } from "../src/supervisor/rubric.js";
+import { TestWorkspace } from "../src/testkit/index.js";
+
+const projectChange = { reversible: true, projects: 1, surfaces: [], externalEffect: false };
+const rubric = { id: "rule-following", criterion: "Needs evidence", surface: "rule" } as const;
+const testTemplates = fileURLToPath(new URL("../../crates/qq-core/templates/workspace/", import.meta.url));
+
+function endedRuns(db: ReturnType<typeof openDb>) {
+  db.exec(`
+    INSERT INTO harness (name, driver) VALUES ('claude', 'native');
+    INSERT INTO kind (name, harness, model) VALUES ('builder', 'claude', 'example');
+    INSERT INTO agent (id,name,role,started_ms) VALUES (1,'builder','peer',0);
+    INSERT INTO run (id,agent_id,kind,harness,model,started_ms,ended_ms,cost_state) VALUES
+      (1,1,'builder','claude','example',0,10,'unknown'),
+      (2,1,'builder','claude','example',0,20,'unknown'),
+      (3,1,'builder','claude','example',0,NULL,'unknown');
+    INSERT INTO run_transcript VALUES (1,2,6,'assistant','actual evidence'), (1,1,5,'user','request');
+    INSERT INTO run_tool_call (id,run_id,seq,ts_ms,tool,ok) VALUES (1,1,1,7,'Read',1);
+  `);
+}
+
+describe("T9 retention loops and local tools", () => {
+  let ws: TestWorkspace;
+  let db: ReturnType<typeof openDb>;
+  beforeEach(() => { ws = new TestWorkspace("t9"); db = openDb(ws.dbPath()); });
+  afterEach(() => { db.close(); ws.cleanup(); });
+
+  it("derives risk and files approved work once", () => {
+    db.exec("INSERT INTO project (id,slug,created_ms) VALUES (1,'repo',0)");
+    const p = { loop: 1, projectId: 1, change: projectChange, text: {} };
+    const high = file(db, { ...p, protocolFloor: "high" }, 1);
+    expect(() => decide(db, high, "cos", true, null, 1)).toThrow("high risk");
+    expect(db.prepare("SELECT * FROM decision").all()).toEqual([]);
+    const low = file(db, p, 1);
+    expect(() => taskFromProposal(db, low, "Fix", "engineer", null, 2)).toThrow("not approved");
+    decide(db, low, "cos", true, "one project", 2);
+    const task = taskFromProposal(db, low, "Fix", "engineer", null, 3);
+    expect(taskFromProposal(db, low, "Duplicate", "engineer", null, 4)).toBe(task);
+  });
+
+  it("pulls deduplicated gate failures and owner ideas into the backlog", async () => {
+    db.exec(JOURNAL_SCHEMA_SQL);
+    db.exec("INSERT INTO project (id,slug,created_ms) VALUES (7,'repo',0)");
+    const event = db.prepare("INSERT INTO events VALUES ('farm', ?, 1, 'pause_for_approval', ?)");
+    event.run(1, JSON.stringify({ reason: "blocked 4: check_failed: gate" }));
+    event.run(2, JSON.stringify({ reason: "blocked 4: check_failed: retry" }));
+    db.prepare("INSERT INTO snapshots VALUES ('farm', 2, ?)").run(JSON.stringify({ input: { project_id: 7 } }));
+    const ideas = path.join(ws.root, "inbox", "ideas");
+    mkdirSync(ideas, { recursive: true });
+    writeFileSync(path.join(ideas, "idea.md"), "# Improve setup\nExplain first run.");
+    writeFileSync(path.join(ideas, ".skip.md"), "# Ignore");
+    expect(await pullNow(db, shippedSources(ws.root), 3)).toHaveLength(2);
+    expect(await pullNow(db, shippedSources(ws.root), 4)).toEqual([]);
+    expect(db.prepare("SELECT loop, risk, project_id, question FROM proposal ORDER BY id").all()).toEqual([
+      { loop: 1, risk: "low", project_id: 7, question: null },
+      { loop: 3, risk: "high", project_id: null, question: "build: Improve setup?" },
+    ]);
+  });
+
+  it("downgrades unquoted zeroes and saves quoted findings only once", async () => {
+    endedRuns(db);
+    expect(loadRun(db, 1)).toMatchObject({
+      transcript: [["user", "request"], ["assistant", "actual evidence"]], toolCalls: [["Read", true]],
+    });
+    const scorer = { score: (_: unknown, run: { runId: number }) =>
+      ({ value: 0, quote: run.runId === 1 ? "actual evidence" : " " }) };
+    const agent = new TemplateAgent();
+    const report = await scoreRuns(db, [rubric], scorer, agent, 21);
+    expect(report).toMatchObject({ scored: 2, low: 1, errors: [] });
+    expect(report.proposals).toHaveLength(1);
+    expect(db.prepare("SELECT value FROM score ORDER BY run_id").all()).toEqual([{ value: 0 }, { value: 1 }]);
+    expect(db.prepare("SELECT risk, surface FROM proposal").get()).toEqual({ risk: "high", surface: "rule" });
+    expect((await scoreRuns(db, [rubric], scorer, agent, 22)).scored).toBe(0);
+    expect(() => permit("write-file")).toThrow("read-only");
+  });
+
+  it("skips scoring history and advances the schedule cursor past reported errors", async () => {
+    endedRuns(db);
+    const calls: number[] = [];
+    const scorer = { score: (_: unknown, run: { runId: number }): never => {
+      calls.push(run.runId);
+      throw new Error("scorer unavailable");
+    } };
+    const agent = new TemplateAgent();
+    expect((await scoreNewRuns(db, [rubric], scorer, agent, 20)).scored).toBe(0);
+    db.exec("UPDATE run SET ended_ms = 25 WHERE id = 3");
+    expect((await scoreNewRuns(db, [rubric], scorer, agent, 26)).errors).toEqual(["run 3 'rule-following': scorer unavailable"]);
+    expect((await scoreNewRuns(db, [rubric], scorer, agent, 27)).errors).toEqual([]);
+    expect(calls).toEqual([3]);
+    expect(db.prepare("SELECT cursor_ms FROM schedule WHERE name = ?").get(SCORE_JOB)?.cursor_ms).toBe(25);
+  });
+
+  it("runs the configured real schedule against a fake scorer executable", async () => {
+    endedRuns(db);
+    const scorer = path.join(ws.root, "scorer");
+    writeFileSync(scorer, '#!/bin/sh\ngrep -q "actual evidence" && printf \'{"score":0,"quote":"actual evidence"}\' || printf \'{"score":2}\'\n', { mode: 0o700 });
+    const rubrics = path.join(ws.root, "supervisor");
+    mkdirSync(rubrics);
+    writeFileSync(path.join(rubrics, "rubrics.toml"), '[[rubric]]\nid = "rule-following"\ncriterion = "Needs evidence"');
+    db.prepare("INSERT INTO setting VALUES (?, ?)").run("limits.supervisor_scorer", JSON.stringify(scorer));
+    db.prepare("UPDATE schedule SET cursor_ms = 0, next_due_ms = 20 WHERE name = ?").run(SCORE_JOB);
+    expect(await tickAt(ws.runsDir(), 22)).toEqual([]);
+    expect(db.prepare("SELECT value FROM score ORDER BY run_id").all()).toEqual([{ value: 0 }, { value: 2 }]);
+  });
+
+  it("writes a clean deterministic audit and applies stable finding acknowledgments", async () => {
+    const out = path.join(ws.root, "audit.md");
+    await expect(runAuditor({ repo: ws.root, out, dryRun: true })).resolves.toBe(out);
+    expect(readFileSync(out, "utf8")).toContain("Verdict: clean");
+    const old = "- rules/sample.md:42: expired rule";
+    const newLine = "- rules/sample.md:46: expired rule";
+    expect(findingId(old)).toBe(findingId(newLine));
+    const [shown, store] = apply([old], "", 1);
+    expect(shown).toEqual([old]);
+    expect(apply([newLine], ack(store, findingId(old))!, 2)[0]).toEqual([]);
+    expect(apply([newLine], store, EXPIRY_DAYS * 86400 + 2)[0]).toEqual([]);
+  });
+
+  it("loads shipped playbooks and keeps skill and code access scoped to roles", () => {
+    const principles = path.join(testTemplates, "principles");
+    const books = loadPlaybooks(path.join(testTemplates, "playbooks"), principles);
+    expect(books.map(b => b.name)).toContain("feature");
+    expect(() => parsePlaybook("---\nname: example\nwhen: anytime\n---\n## Orchestrator\n## Worker\n1. See principle-absent", principles))
+      .toThrow("unknown principle");
+    expect(defaults()).toHaveLength(17);
+    expect(() => parseRubrics('[[rubric]]\nid="x"\ncriterion="X"\n[[rubric]]\nid="x"\ncriterion="Y"')).toThrow("duplicate");
+    expect(setFor("supervisor")).toEqual([]);
+    expect(setFor("lead").some(s => s.path.endsWith("/herdr-orchestration/SKILL.md"))).toBe(true);
+    expect(inject({ driver: () => "generic", herdrKind: () => "generic" }, "peer", ws.root))
+      .toMatchObject({ kind: "prompt", text: expect.stringContaining("playbooks/feature.md") });
+    expect(() => zbrainCheck("supervisor-agent", "mcp__zbrain__claim_draft")).toThrow("only the CoS");
+    const project = path.join(ws.root, "project");
+    mkdirSync(project);
+    expect(() => codeLookupConfig(project, path.join(project, "home"), ["typescript"])).toThrow("outside the project");
+    const lookup = codeLookupConfig(project, path.join(ws.root, "serena"), ["typescript"]);
+    const yml = readFileSync(lookup.projectYml, "utf8");
+    expect(yml).toContain("read_only: true");
+    expect(enabledTools(yml)).toEqual(CODE_LOOKUP_TOOLS);
+  });
+});

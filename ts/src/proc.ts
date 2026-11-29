@@ -18,10 +18,11 @@ export class ProcTimeoutError extends Error {
 export interface OutputWithinOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  input?: string | Uint8Array;
 }
 
 /**
- * Spawns `command` with stdin closed and stdout/stderr captured, waiting at most `limitMs`.
+ * Spawns `command` with optional stdin and stdout/stderr captured, waiting at most `limitMs`.
  * On expiry the child is killed with SIGKILL and rejects with ProcTimeoutError.
  */
 export function outputWithin(
@@ -34,7 +35,7 @@ export function outputWithin(
     const spawnOpts: SpawnOptions = {
       cwd: options.cwd,
       env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     };
 
     const child = spawn(command, args, spawnOpts);
@@ -59,6 +60,8 @@ export function outputWithin(
     child.stderr?.on("data", (chunk: Buffer) => {
       stderrChunks.push(chunk);
     });
+    child.stdin?.on("error", () => { /* child may exit without reading stdin */ });
+    child.stdin?.end(options.input);
 
     child.on("error", (err) => {
       if (settled) return;

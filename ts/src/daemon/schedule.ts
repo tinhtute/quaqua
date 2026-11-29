@@ -2,19 +2,23 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../db/index.js";
 import { DB_FILE } from "../db/path.js";
+import { FAILURE_SOURCE, IDEA_SOURCE, fileOnce, shippedSources } from "../source/index.js";
+import type { NewProposal } from "../backlog/index.js";
+import { TemplateAgent } from "../supervisor/agent.js";
+import { defaultArchRules, defaultStaticChecks, ExecScorer, runSensors, SCORE_JOB, scoreNewRuns } from "../supervisor/job.js";
+import { loadOrDefault, rubricsPath } from "../supervisor/rubric.js";
 import type { WatchHandle } from "./watch.js";
 
-export const SCORE_JOB = "supervisor.score";
 export const SENSORS_JOB = "supervisor.sensors";
 export const SCORER_SETTING = "limits.supervisor_scorer";
-export const FAILURE_SOURCE = "failure";
-export const IDEA_SOURCE = "idea";
+export { FAILURE_SOURCE, IDEA_SOURCE, SCORE_JOB };
 
 const SOURCE_INTERVAL_MS = 300_000;
 const POLL_MS = 1_000;
 
 export interface SourceItem {
   key: string;
+  proposal?: NewProposal;
   loop: number;
   risk: "low" | "high";
   observation: string;
@@ -88,37 +92,7 @@ export function nextScheduleDeadline(db: DatabaseSync): number | null {
 }
 
 /** Default idempotent filing into `proposal` + `source_cursor`. */
-export function defaultFileOnce(
-  db: DatabaseSync,
-  sourceName: string,
-  item: SourceItem,
-  nowMs: number,
-): number | null {
-  const existing = db
-    .prepare("SELECT proposal_id FROM source_cursor WHERE source = ? AND key = ?")
-    .get(sourceName, item.key) as { proposal_id: number } | undefined;
-  if (existing) return null;
-
-  const res = db
-    .prepare(
-      "INSERT INTO proposal (loop, risk, status, observation, evidence, recommendation, surface, created_ms) " +
-        "VALUES (?, ?, 'open', ?, ?, ?, ?, ?)",
-    )
-    .run(
-      item.loop,
-      item.risk,
-      item.observation,
-      item.evidence ?? null,
-      item.recommendation ?? null,
-      item.surface ?? null,
-      nowMs,
-    );
-  const proposalId = Number(res.lastInsertRowid);
-  db.prepare(
-    "INSERT INTO source_cursor (source, key, proposal_id, ts_ms) VALUES (?, ?, ?, ?)",
-  ).run(sourceName, item.key, proposalId, nowMs);
-  return proposalId;
-}
+export const defaultFileOnce = fileOnce;
 
 /**
  * Pulls every source whose schedule is due, files its new items once, and advances
@@ -247,6 +221,21 @@ export async function runDue(
 
 export type ScheduleJobsFactory = (runsDir: string, db: DatabaseSync) => ScheduleJobs;
 
+function defaultJobs(runsDir: string, db: DatabaseSync): ScheduleJobs {
+  const root = path.dirname(runsDir);
+  return {
+    sources: shippedSources(root),
+    scorer: configuredScorer(db),
+    scoreNewRuns: (db, scorer, nowMs) =>
+      scoreNewRuns(db, loadOrDefault(rubricsPath(runsDir)), new ExecScorer(scorer.program), new TemplateAgent(), nowMs),
+    runSensors: (db, nowMs) =>
+      runSensors(db, {
+        root, auditor: { dryRun: true },
+        staticChecks: defaultStaticChecks(root), archRules: defaultArchRules(),
+      }, nowMs),
+  };
+}
+
 /** One pass of the daemon schedule loop at `nowMs`. */
 export async function tickAt(
   runsDir: string,
@@ -261,7 +250,7 @@ export async function tickAt(
     }
     const jobs: ScheduleJobs = jobsFactory
       ? jobsFactory(runsDir, db)
-      : { sources: [], scorer: configuredScorer(db) };
+      : defaultJobs(runsDir, db);
     const ran = await runDue(db, jobs, nowMs);
     return ran.errors;
   } catch (err) {
