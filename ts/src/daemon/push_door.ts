@@ -97,8 +97,8 @@ export const DEFAULT_PUSH_DOOR_DEPS: PushDoorDeps = {
     return a.toLowerCase() === b.toLowerCase();
   },
   effectiveContextTier: effectiveContextTierFromDb,
-  allowPushNonMain(cos, tier) {
-    return cos && tier !== "high";
+  allowPushNonMain(cos, _tier) {
+    return cos;
   },
   async pushChecked(repo, urls, branch) {
     const refspec = `refs/heads/${branch}:refs/heads/${branch}`;
