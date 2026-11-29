@@ -557,7 +557,9 @@ export class Daemon implements DaemonHost, VerbRegistry {
     const peer = await this.authenticatePeer(conn);
     if (peer.kind === "error") {
       if (!conn.destroyed) {
-        conn.end(`${JSON.stringify(errResponse(peer.err))}\n`);
+        conn.end(`${JSON.stringify(errResponse(peer.err))}\n`, () => {
+          conn.destroy();
+        });
       }
       return;
     }
