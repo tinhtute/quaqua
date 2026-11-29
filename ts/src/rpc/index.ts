@@ -150,6 +150,7 @@ export function call(socket: string, req: RpcRequest, options: CallOptions = {})
   const timeoutMs = options.timeoutMs ?? 30_000;
   return new Promise((resolve, reject) => {
     const client = net.createConnection(socket);
+    client.setEncoding("utf8");
     let buf = "";
     let settled = false;
 
@@ -170,8 +171,8 @@ export function call(socket: string, req: RpcRequest, options: CallOptions = {})
       client.write(serializeRequest(req));
     });
 
-    client.on("data", (chunk: Buffer) => {
-      buf += chunk.toString("utf8");
+    client.on("data", (chunk: string) => {
+      buf += chunk;
       const nl = buf.indexOf("\n");
       if (nl !== -1) {
         const line = buf.slice(0, nl).replace(/\r$/, "");

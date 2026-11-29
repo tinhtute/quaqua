@@ -250,6 +250,36 @@ describe("cleanup journal", () => {
 });
 
 describe("inbox digest", () => {
+  it("preserves a UTF-8 character split across socket chunks before acknowledging mail", async () => {
+    const env = { runsDir: ws.runsDir() };
+    const body = "đã hoàn tất 🧪";
+    const seen: RpcRequest[] = [];
+    const server = net.createServer((conn) => {
+      conn.once("data", (data) => {
+        const req = parseRequestLine(data.toString("utf8").trim());
+        seen.push(req);
+        if (req.verb === "mail.ack") {
+          conn.end(JSON.stringify(okResponse(null)) + "\n");
+          return;
+        }
+        const wire = Buffer.from(JSON.stringify(okResponse({
+          mail: [{ id: 1, from: "lead", kind: "note", body }],
+        })) + "\n");
+        const split = wire.indexOf(Buffer.from("🧪")) + 2;
+        conn.write(wire.subarray(0, split), () => {
+          setTimeout(() => conn.end(wire.subarray(split)), 30);
+        });
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath(env.runsDir), resolve));
+    try {
+      expect(await inboxAs(env, "peer-a", [])).toBe("#1 lead [note] " + body);
+      expect(seen.map(({ verb }) => verb)).toEqual(["mail.inbox", "mail.ack"]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it("warns once per session on transport loss, renders overflow and acknowledges shown mail only", async () => {
     const env = { runsDir: ws.runsDir() };
     const args = ["--format", "hook-ups", "--for", "peer-a", "--session", "s1"];
