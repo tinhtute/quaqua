@@ -1,0 +1,242 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { expect, it, vi } from "vitest";
+import { CliError } from "../src/cli/index.js";
+import { cosLaunch, seed } from "../src/config/index.js";
+import { Service } from "../src/daemon/service.js";
+import { openDb } from "../src/db/index.js";
+import { farmOf } from "../src/identity/index.js";
+import { TestWorkspace } from "../src/testkit/index.js";
+import { CliUp, agentInPaneJson, cosPane, up, upCmd, type UpHost } from "../src/up/index.js";
+import { ServiceHost, ensureAnswers, waitBudget, type DaemonHost, type Ping } from "../src/up/daemon.js";
+
+function hosts() {
+  const launch = {
+    harness: "claude", model: "opus.4", effort: "high", herdr_kind: "claude",
+    argv: ["claude", "--model", "claude-opus-4", "--effort", "high"],
+    agentArgs() { return this.argv.slice(1); },
+  };
+  let clock = 0;
+  const host = {
+    name: () => "farm",
+    insideHerdr: vi.fn(() => false),
+    sessionRunning: vi.fn(() => true),
+    startSession: vi.fn(),
+    launch: vi.fn(() => launch),
+    workspaceRoot: () => "/scratch/farm",
+    recorded: vi.fn<UpHost["recorded"]>(() => ({ paneId: "p1", agentSession: "old" })),
+    workspace: vi.fn<UpHost["workspace"]>(() => ({ id: "w1" })),
+    createWorkspace: vi.fn<UpHost["createWorkspace"]>(() => ({ id: "w1" })),
+    cosPane: vi.fn<UpHost["cosPane"]>(() => ({ pane: "p1", live: false })),
+    agentInPane: vi.fn<UpHost["agentInPane"]>(() => null),
+    startAgent: vi.fn<UpHost["startAgent"]>(),
+    focus: vi.fn<UpHost["focus"]>(),
+    attach: vi.fn<UpHost["attach"]>(),
+    line: vi.fn<UpHost["line"]>(),
+  } satisfies UpHost;
+  const daemon = {
+    service: vi.fn(() => ({ unit: "unit", status: "status unit" })),
+    ping: vi.fn<DaemonHost["ping"]>(() => ({ kind: "answers" })),
+    unitInstalled: vi.fn(() => true),
+    startUnit: vi.fn(),
+    installUnit: vi.fn(),
+    askInstall: vi.fn<DaemonHost["askInstall"]>(() => "no_tty"),
+    wait: () => ({ deadlineMs: 1_000, pollMs: 600 }),
+    line: vi.fn<DaemonHost["line"]>(),
+    sleep: vi.fn((ms: number) => { clock += ms; }),
+    now: () => clock,
+  } satisfies DaemonHost;
+  return { host, daemon, launch };
+}
+
+it("starts the herdr session first, ignores stale identity on creation, focuses then attaches", async () => {
+  const { host, daemon, launch } = hosts();
+  host.sessionRunning.mockReturnValue(false);
+  host.workspace.mockReturnValue(null);
+  expect(await up(host, daemon)).toBe("fresh");
+  expect(host.startSession.mock.invocationCallOrder[0]).toBeLessThan(host.launch.mock.invocationCallOrder[0]!);
+  expect(host.launch.mock.invocationCallOrder[0]).toBeLessThan(daemon.ping.mock.invocationCallOrder[0]!);
+  expect(host.createWorkspace).toHaveBeenCalledWith("farm", "/scratch/farm");
+  expect(host.recorded).not.toHaveBeenCalled();
+  expect(host.cosPane).toHaveBeenCalledWith("w1", null);
+  expect(host.startAgent).toHaveBeenCalledWith("cos", "claude", "p1", launch.agentArgs(), true);
+  expect(host.focus).toHaveBeenCalledWith("p1");
+  expect(host.focus.mock.invocationCallOrder[0]).toBeLessThan(host.attach.mock.invocationCallOrder[0]!);
+});
+
+it("reuses a live agent and warns on focus failures without attaching from a pane", async () => {
+  const { host, daemon } = hosts();
+  host.cosPane.mockReturnValue({ pane: "p1", live: true });
+  host.insideHerdr.mockReturnValue(true);
+  host.focus.mockRejectedValue(new Error("no focus"));
+  daemon.ping.mockReturnValue({ kind: "refused", why: "not a principal" });
+  expect(await up(host, daemon)).toBe("live");
+  expect(daemon.startUnit).not.toHaveBeenCalled();
+  expect(host.line).toHaveBeenCalledWith(expect.stringContaining("focusing it failed (no focus)"));
+  expect(host.startAgent).not.toHaveBeenCalled();
+  expect(host.attach).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("does not repeat a failed resume if a live agent appeared (%s)", async (present) => {
+  const { host, daemon, launch } = hosts();
+  host.startAgent.mockRejectedValueOnce(new Error("resume failed"));
+  host.agentInPane.mockReturnValueOnce(null)
+    .mockReturnValueOnce(present ? { pane: "p1", status: "idle", name: null, session: "old" } : null);
+  expect(await up(host, daemon)).toBe(present ? "resumed" : "fresh");
+  expect(host.startAgent).toHaveBeenNthCalledWith(1, "cos", "claude", "p1",
+    [...launch.agentArgs(), "--resume", "old"], true);
+  if (!present) expect(host.startAgent).toHaveBeenNthCalledWith(2, "cos", "claude", "p1", launch.agentArgs(), true);
+  expect(host.startAgent).toHaveBeenCalledTimes(present ? 1 : 2);
+});
+
+it("resumes Pi but never guesses a generic resume flag or starts in an occupied pane", async () => {
+  const { host, daemon, launch } = hosts();
+  launch.harness = launch.herdr_kind = "pi";
+  expect(await up(host, daemon)).toBe("resumed");
+  expect(host.startAgent).toHaveBeenLastCalledWith("cos", "pi", "p1",
+    [...launch.agentArgs(), "--session", "old"], false);
+  launch.harness = launch.herdr_kind = "generic";
+  expect(await up(host, daemon)).toBe("fresh");
+  expect(host.startAgent).toHaveBeenLastCalledWith("cos", "generic", "p1", launch.agentArgs(), false);
+  host.startAgent.mockClear();
+  host.agentInPane.mockReturnValue({ pane: "p1", status: "idle", name: "other", session: null });
+  expect(await up(host, daemon)).toBe("live");
+  expect(host.startAgent).not.toHaveBeenCalled();
+});
+
+it("preserves configuration and missing-pane failures with distinct exit codes", async () => {
+  const { host, daemon } = hosts();
+  host.launch.mockImplementationOnce(() => { throw new CliError(1, "set roles.cos.harness"); });
+  await expect(up(host, daemon)).rejects.toMatchObject({ code: 1, message: "set roles.cos.harness" });
+  expect(daemon.ping).not.toHaveBeenCalled();
+  host.cosPane.mockRejectedValueOnce(new Error("no pane"));
+  await expect(up(host, daemon)).rejects.toMatchObject({ code: 69, message: "workspace 'w1': no pane" });
+  await expect(upCmd({ runsDir: "" }, ["other"])).rejects.toMatchObject({ code: 64 });
+});
+
+it("asks before installing, waits only until the deadline and diagnoses missing units", async () => {
+  const { daemon } = hosts();
+  const unreachable: Ping = { kind: "unreachable" };
+  daemon.ping.mockReturnValue(unreachable);
+  daemon.unitInstalled.mockReturnValue(false);
+  await expect(ensureAnswers(daemon)).rejects.toMatchObject({ code: 69, message: expect.stringContaining("quaqua daemon install") });
+  expect(daemon.startUnit).not.toHaveBeenCalled();
+  daemon.askInstall.mockReturnValue("yes");
+  daemon.ping.mockReturnValueOnce(unreachable).mockReturnValueOnce(unreachable)
+    .mockReturnValueOnce({ kind: "refused", why: "not allowed" });
+  expect(await ensureAnswers(daemon)).toBe("started");
+  expect(daemon.installUnit.mock.invocationCallOrder[0]).toBeLessThan(daemon.startUnit.mock.invocationCallOrder[0]!);
+  expect(daemon.line).toHaveBeenCalledWith(expect.stringContaining("not allowed"));
+  daemon.sleep.mockClear();
+  await expect(ensureAnswers(daemon)).rejects.toMatchObject({ code: 69, message: expect.stringContaining("status unit") });
+  expect(daemon.sleep.mock.calls).toEqual([[600], [400]]);
+});
+
+it("does not start a second daemon on unclear ping and can continue without a backend", async () => {
+  const { daemon } = hosts();
+  daemon.ping.mockReturnValueOnce({ kind: "unclear", why: "closed" }).mockReturnValue({ kind: "unreachable" });
+  daemon.service.mockImplementation(() => { throw new Error("no launch backend"); });
+  expect(await ensureAnswers(daemon)).toBe("refused");
+  expect(await ensureAnswers(daemon)).toBe("unsupported");
+  expect(daemon.startUnit).not.toHaveBeenCalled();
+});
+
+it("selects a tagged or matching recorded CoS pane ahead of fallback tab order, never a worker", () => {
+  const lists = (role?: string, allWorkers = false) => ({
+    panes: JSON.stringify({ result: { panes: [
+      { pane_id: "p2", workspace_id: "w1", tab_id: "w1:t2", tokens: { grid_role: allWorkers ? "worker" : role } },
+      { pane_id: "p1", workspace_id: "w1", tab_id: "w1:t1", tokens: { grid_role: allWorkers ? "worker" : undefined } },
+      { pane_id: "p3", workspace_id: "w1", tab_id: "w1:t1", tokens: { grid_role: "worker" } },
+    ] } }),
+    tabs: '{"result":{"tabs":[{"tab_id":"w1:t1"},{"tab_id":"w1:t2"}]}}',
+    agents: '{"result":{"agents":[{"pane_id":"p2","agent_status":"idle","agent_session":{"value":"old"}}]}}',
+  });
+  expect(cosPane(lists("cos"), "w1")).toEqual({ pane: "p2", live: true });
+  expect(cosPane(lists(), "w1", { paneId: "p2", agentSession: "old" })).toEqual({ pane: "p2", live: true });
+  expect(cosPane(lists(), "w1", { paneId: "p2", agentSession: "stale" })).toEqual({ pane: "p1", live: false });
+  expect(cosPane(lists("worker"), "w1", { paneId: "p2", agentSession: "old" }).pane).toBe("p1");
+  expect(() => cosPane(lists(undefined, true), "w1")).toThrow("hosts a worker");
+  expect(() => cosPane(lists(), "missing")).toThrow("has no pane");
+  expect(agentInPaneJson(lists().agents, "p2")).toMatchObject({ name: null, status: "idle", session: "old" });
+});
+
+it("reads launch and deadlines from config, preserving the missing keys error", () => {
+  const ws = new TestWorkspace("up-config");
+  const db = openDb(ws.dbPath());
+  try {
+    const host = new CliUp(ws.runsDir());
+    expect(() => host.launch()).toThrow("roles.cos.harness");
+    seed(db, '[roles.cos]\nharness = "claude"\nmodel = "opus.4"\neffort = "high"\n[notify]\ndaemon_start_sec = 2\n');
+    expect(host.launch()).toMatchObject({ model: cosLaunch(db).model, herdr_kind: "claude" });
+    expect(waitBudget(db)).toEqual({ deadlineMs: 2_000, pollMs: 200 });
+    expect(host.budget()).toBe(2_000);
+  } finally { db.close(); ws.cleanup(); }
+});
+
+it("uses a fake Herdr binary to start a detached service and address the farm instead of the ambient session", async () => {
+  const ws = new TestWorkspace("up-herdr");
+  const env = process.env.HERDR_ENV;
+  const pidFile = join(ws.root, "pid");
+  try {
+    const bin = join(ws.root, "fake-herdr");
+    writeFileSync(bin, `#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\\n' "$*" >> "$dir/argv"
+[ "$1" = --session ] && shift 2
+case "$1 $2" in
+  "status server")
+    [ -f "$dir/pid" ] || exit 1
+    printf '{"running":true,"session":"fake","socket":"%s/herdr.sock"}' "$dir"
+    ;;
+  "server ")
+    echo 'server was here' >&2
+    echo $$ > "$dir/pid"
+    exec sleep 20
+    ;;
+esac
+`, { mode: 0o700 });
+    const host = new CliUp(ws.runsDir());
+    host.bin = bin;
+    host.setRoot(ws.root);
+    process.env.HERDR_ENV = "1";
+    process.env.HERDR_SESSION = "ambient";
+    expect(await host.sessionRunning()).toBe(false);
+    await host.startSession();
+    expect(host.insideHerdr()).toBe(true);
+    expect(process.env.HERDR_SESSION).toBe("fake");
+    expect(readFileSync(join(ws.root, "argv"), "utf8").split("\n")[0])
+      .toBe(`--session ${farmOf(ws.root)} status server --json`);
+    expect(readFileSync(join(ws.runsDir(), "herdr-server.log"), "utf8")).toContain("server was here");
+    const pid = readFileSync(pidFile, "utf8").trim();
+    const pgid = execFileSync("ps", ["-o", "pgid=", "-p", pid], { encoding: "utf8" }).trim();
+    const ownPgid = execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8" }).trim();
+    expect(pgid).toBe(pid);
+    expect(pgid).not.toBe(ownPgid);
+  } finally {
+    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGTERM"); } catch { /* process may not have started */ }
+    if (env === undefined) delete process.env.HERDR_ENV;
+    else process.env.HERDR_ENV = env;
+    ws.cleanup();
+  }
+});
+
+it("delegates service detection and startup to systemd or launchd", () => {
+  const ws = new TestWorkspace("up-service");
+  try {
+    const runner = { run: vi.fn().mockReturnValue({ code: 0, stdout: "loaded\n", stderr: "" }) };
+    const systemd = Service.resolve("systemd", ws.root, null, { label: null, dir: null }, 501);
+    const linux = new ServiceHost(ws.runsDir(), systemd, runner);
+    expect(linux.unitInstalled()).toBe(true);
+    linux.startUnit();
+    expect(runner.run).toHaveBeenLastCalledWith("systemctl", ["--user", "start", "quaqua-daemon.service"]);
+    const launchd = Service.resolve("launchd", ws.root, null, { label: null, dir: null }, 501);
+    const mac = new ServiceHost(ws.runsDir(), launchd, runner);
+    expect(mac.unitInstalled()).toBe(false);
+    mkdirSync(dirname(launchd.file), { recursive: true });
+    writeFileSync(launchd.file, "<plist/>");
+    expect(mac.unitInstalled()).toBe(true);
+    mac.startUnit();
+    expect(runner.run).toHaveBeenLastCalledWith("launchctl", ["kickstart", "gui/501/com.quaqua.daemon"]);
+  } finally { ws.cleanup(); }
+});
