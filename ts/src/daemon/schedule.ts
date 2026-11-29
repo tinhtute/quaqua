@@ -225,7 +225,7 @@ function defaultJobs(runsDir: string, db: DatabaseSync): ScheduleJobs {
       scoreNewRuns(db, loadOrDefault(rubricsPath(runsDir)), new ExecScorer(scorer.program), new TemplateAgent(), nowMs),
     runSensors: (db, nowMs) =>
       runSensors(db, {
-        root, auditor: { dryRun: true, out: path.join(root, "reports", `audit-sensors-${dateHour(new Date(nowMs))}.md`) },
+        root, auditor: { dryRun: true, runsDir, out: path.join(root, "reports", `audit-sensors-${dateHour(new Date(nowMs))}.md`) },
         staticChecks: defaultStaticChecks(root), archRules: defaultArchRules(),
       }, nowMs),
   };

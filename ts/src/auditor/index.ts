@@ -21,6 +21,7 @@ export interface AuditorRunOptions {
   model?: string;
   kind?: string;
   repo?: string;
+  runsDir?: string;
   exec?: string;
 }
 
@@ -114,7 +115,7 @@ export async function runAuditor(opts: AuditorRunOptions): Promise<string> {
   const root = resolveRoot(opts.repo);
   const out = opts.out ?? (process.env.AUDITOR_OUT || path.join(root, "reports", `audit-${dateHour()}.md`));
   const store = storePath(root);
-  const [flags, updated] = apply(runDeterministicPrechecks(root), readOrEmpty(store), nowSec());
+  const [flags, updated] = apply(runDeterministicPrechecks(root, opts.runsDir), readOrEmpty(store), nowSec());
   try { writeAtomic(store, updated); } catch { /* a failed write only means a repeated finding */ }
   const visible = flags.map(tagged);
   if (opts.dryRun) {

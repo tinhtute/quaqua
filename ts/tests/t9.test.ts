@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -187,6 +187,21 @@ describe("T9 retention loops and local tools", () => {
     ackFinding(ws.root, findingId(line));
     await runAuditor({ repo: ws.root, out, dryRun: true });
     expect(readFileSync(out, "utf8")).toContain(`${live}\n\n## Workers\n- none\n\nVerdict: 1 findings`);
+  });
+
+  it("audits pipeline reports and mail in the daemon's relocated runs directory", async () => {
+    const now = Date.now();
+    db.exec("INSERT INTO mail (sender, recipient, kind, body, created_ms) VALUES ('lead','cos','handoff','see runs/pipeline-port.md and runs/missing.md',1)");
+    writeFileSync(path.join(ws.runsDir(), "pipeline-port.md"), "- status: disputed\n");
+    db.prepare("UPDATE schedule SET next_due_ms = ? WHERE name = ?").run(now, SENSORS_JOB);
+    db.close();
+    const relocated = path.join(ws.root, "relocated");
+    renameSync(ws.runsDir(), relocated);
+    expect(await tickAt(relocated, now)).toEqual([]);
+    const report = readFileSync(path.join(ws.root, "reports", `audit-sensors-${dateHour(new Date(now))}.md`), "utf8");
+    expect(report).toContain("runs/pipeline-port.md: status disputed");
+    expect(report).toContain("handoff cites 'runs/missing.md' that does not exist");
+    expect(report).not.toContain("handoff cites 'runs/pipeline-port.md' that does not exist");
   });
 
   it("loads shipped playbooks and keeps skill and code access scoped to roles", () => {

@@ -108,6 +108,9 @@ function pipelineChecks(root: string, runsDir: string, runs: Map<string, string>
 }
 
 function mailChecks(root: string, runsDir: string, nowSecs: number): string[] {
+  const citationPath = (file: string) => file.startsWith("runs/")
+    ? path.join(runsDir, file.slice("runs/".length))
+    : path.join(root, file);
   const dbPath = path.join(runsDir, DB_FILE);
   if (liveDbOpenRefused(dbPath) || !stat(dbPath)?.isFile()) return [];
   const uri = pathToFileURL(dbPath);
@@ -130,13 +133,13 @@ function mailChecks(root: string, runsDir: string, nowSecs: number): string[] {
           .filter(f => !f.endsWith(".rules.md") && !f.split("/").includes("..")).sort();
         if (entry.kind !== "accept" && entry.kind !== "handoff") continue;
         for (const file of cited) {
-          if (!stat(path.join(root, file))?.isFile()) {
+          if (!stat(citationPath(file))?.isFile()) {
             flags.push(`- mail #${entry.id} (${sender}): ${entry.kind} cites '${file}' that does not exist`);
           }
         }
         if (entry.kind !== "accept") continue;
         for (const file of cited.filter(f => f.startsWith("runs/"))) {
-          const match = /^\s*Outcome:\s*(blocked|disputed)/im.exec(read(path.join(root, file)) ?? "");
+          const match = /^\s*Outcome:\s*(blocked|disputed)/im.exec(read(citationPath(file)) ?? "");
           if (match) flags.push(`- mail #${entry.id} (${sender}): accept cites '${file}' with Outcome: ${match[1]!.toUpperCase()}`);
         }
       }
@@ -152,14 +155,15 @@ function mailChecks(root: string, runsDir: string, nowSecs: number): string[] {
   return flags;
 }
 
-export function runDeterministicPrechecks(root: string): string[] {
+export function runDeterministicPrechecks(root: string, runsDir?: string): string[] {
   const now = new Date();
-  return runDeterministicPrechecksAt(root, [now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate()], Math.floor(now.getTime() / 1_000));
+  return runDeterministicPrechecksAt(root, [now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate()],
+    Math.floor(now.getTime() / 1_000), runsDir);
 }
 
-export function runDeterministicPrechecksAt(root: string, today: readonly [number, number, number], nowSecs: number): string[] {
+export function runDeterministicPrechecksAt(root: string, today: readonly [number, number, number], nowSecs: number,
+  runsDir = path.join(root, "runs")): string[] {
   const todayDays = dateDays(today);
-  const runsDir = path.join(root, "runs");
   const rulesDir = path.join(root, "rules");
   const memDir = path.join(root, "memory");
   const memRules = path.join(memDir, "rules.md");
