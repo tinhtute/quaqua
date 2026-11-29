@@ -119,11 +119,25 @@ export function fenceOf(db: DatabaseSync, caller: string): Fence {
   try {
     const actor = resolve(db, caller);
     if (!actor) return "unfenced";
-    const row = db.prepare(`
-      SELECT h.driver, h.args_template, h.herdr_agent_kind FROM agent a
-      LEFT JOIN kind k ON k.name = a.kind
-      JOIN harness h ON h.name = COALESCE(a.harness, k.harness) WHERE a.id = ?
-    `).get(actor.id);
+    const agent = db.prepare("SELECT harness, kind FROM agent WHERE id = ?").get(actor.id);
+    let harness = agent?.harness;
+    if (typeof harness !== "string") {
+      if (typeof agent?.kind !== "string") return "unfenced";
+      harness = db.prepare("SELECT harness FROM kind WHERE name = ?").get(agent.kind)?.harness;
+      if (typeof harness !== "string") return "unfenced";
+      let profile: unknown = process.env.QUAQUA_PROFILE?.trim() || undefined;
+      if (profile === undefined) {
+        const stored = db.prepare("SELECT value_json FROM setting WHERE key = 'profile'").get()?.value_json;
+        if (typeof stored === "string") profile = JSON.parse(stored);
+      }
+      if (typeof profile === "string") {
+        if (!db.prepare("SELECT 1 FROM profile WHERE name = ?").get(profile)) return "unfenced";
+        const override = db.prepare("SELECT harness FROM profile_kind WHERE profile = ? AND kind = ?")
+          .get(profile, agent.kind)?.harness;
+        if (typeof override === "string") harness = override;
+      }
+    }
+    const row = db.prepare("SELECT driver, args_template, herdr_agent_kind FROM harness WHERE name = ?").get(harness);
     if (row?.driver !== "native") return "unfenced";
     if (typeof row.args_template === "string" && typeof row.herdr_agent_kind === "string") {
       const spec = JSON.parse(row.args_template);

@@ -201,6 +201,26 @@ describe("gate tiers and protected files", () => {
 });
 
 describe("push Install seam", () => {
+  it("uses the active profile only for a legacy unpinned harness", () => {
+    vi.stubEnv("QUAQUA_PROFILE", "");
+    try {
+      db.exec(`
+        INSERT INTO profile VALUES ('native-lane'), ('generic-lane');
+        INSERT INTO profile_kind (profile, kind, harness) VALUES ('native-lane', 'generic', 'native');
+        INSERT INTO setting VALUES ('profile', '"native-lane"');
+      `);
+      expect(push.fenceOf(db, "lead-b")).toBe("fenced");
+      vi.stubEnv("QUAQUA_PROFILE", " generic-lane ");
+      expect(push.fenceOf(db, "lead-b")).toBe("unfenced");
+      db.exec("UPDATE kind SET harness = 'native' WHERE name = 'generic'");
+      vi.stubEnv("QUAQUA_PROFILE", "unknown-lane");
+      expect(push.fenceOf(db, "lead-b")).toBe("unfenced");
+      expect(push.fenceOf(db, "lead-a")).toBe("fenced");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("preserves verified identity, fencing and protected default branches", async () => {
     initRepo();
     const remote = join(root, "remote");
