@@ -140,10 +140,13 @@ describe("merge queue", () => {
     const allowed = join(ws.root, "allowed-signers");
     execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key]);
     writeFileSync(allowed, `test@example.invalid ${readFileSync(`${key}.pub`, "utf8")}`);
-    git("config", "gpg.format", "ssh");
-    git("config", "gpg.ssh.allowedSignersFile", allowed);
-    git("config", "user.signingKey", key);
-    git("config", "merge.verifySignatures", "true");
+    git("config", "extensions.worktreeConfig", "true");
+    git("config", "--worktree", "gpg.format", "ssh");
+    git("config", "--worktree", "gpg.ssh.allowedSignersFile", allowed);
+    git("config", "--worktree", "user.signingKey", key);
+    const policy = join(ws.root, "signature-policy");
+    writeFileSync(policy, "[merge]\n\tverifySignatures = true\n");
+    git("config", "--worktree", "includeIf.onbranch:demo-integ.path", policy);
     git("config", "merge.ff", "false");
     git("switch", "demo-integ");
     const checked = { ...request, check: "test -f candidate.txt" };
@@ -155,6 +158,38 @@ describe("merge queue", () => {
     git("switch", "demo-integ");
     const [result] = await run({ ...checked, entries: [{ branch: "candidate", sha: signed }] });
     expect(git("rev-list", "--parents", "-1", "HEAD")).toBe(`${result?.head} ${base} ${signed}`);
+  });
+
+  it("uses valid branch names that contain equals signs", async () => {
+    const { git, base, sha, request } = repository();
+    const integ = "quaqua/api=v2-integ";
+    git("switch", "-c", integ);
+    git("config", `branch.${integ}.mergeOptions`, "--no-ff");
+    const [result] = await run({ ...request, integ, check: "test -f candidate.txt" });
+    expect(git("rev-list", "--parents", "-1", "HEAD")).toBe(`${result?.head} ${base} ${sha}`);
+  });
+
+  it("does not publish over an ignored file in the integration worktree", async () => {
+    const { git, base, request } = repository();
+    git("switch", "demo-integ");
+    writeFileSync(join(request.repo, ".git", "info", "exclude"), "candidate.txt\n", { flag: "a" });
+    const ignored = join(request.repo, "candidate.txt");
+    writeFileSync(ignored, "local data");
+    git("config", "branch.demo-integ.mergeOptions", "--no-overwrite-ignore");
+    await expect(run({ ...request, check: "test -f candidate.txt" })).rejects.toMatchObject({ code: "merge_failed" });
+    expect(git("rev-parse", "HEAD")).toBe(base);
+    expect(readFileSync(ignored, "utf8")).toBe("local data");
+  });
+
+  it("does not report an uncommitted empty candidate as merged", async () => {
+    const { git, base, request } = repository();
+    git("switch", "-c", "empty");
+    git("commit", "--allow-empty", "-m", "empty");
+    git("switch", "demo-integ");
+    git("config", "branch.demo-integ.mergeOptions", "--no-ff --no-commit");
+    await expect(run({ ...request, entries: [{ branch: "empty" }], check: "true" }))
+      .rejects.toMatchObject({ code: "merge_failed" });
+    expect(git("rev-parse", "HEAD")).toBe(base);
   });
 
   it("accepts no RPC-supplied check, refuses peers, and uses the daemon setting", async () => {

@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { checkOrchestration, refuse, type Refusal } from "../authority/policy.js";
 import { protectedBranch } from "../authority/push.js";
 import type { Install } from "../cli/index.js";
@@ -56,11 +56,22 @@ function repositoryEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-function git(dir: string, args: readonly string[]): Promise<GitResult> {
+type GitConfig = readonly (readonly [string, string])[];
+
+function git(dir: string, args: readonly string[], config: GitConfig = []): Promise<GitResult> {
   const env = {
     ...repositoryEnv(), GIT_AUTHOR_NAME: "qq", GIT_AUTHOR_EMAIL: "qq@local",
     GIT_COMMITTER_NAME: "qq", GIT_COMMITTER_EMAIL: "qq@local",
-  };
+  } as NodeJS.ProcessEnv;
+  if (config.length > 0) {
+    const offset = Number(env.GIT_CONFIG_COUNT ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw operational("invalid Git config count");
+    for (const [i, [key, value]] of config.entries()) {
+      env[`GIT_CONFIG_KEY_${offset + i}`] = key;
+      env[`GIT_CONFIG_VALUE_${offset + i}`] = value;
+    }
+    env.GIT_CONFIG_COUNT = String(offset + config.length);
+  }
   return new Promise((resolve, reject) => {
     execFile("git", ["-C", dir, ...args], { env, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err && typeof err.code !== "number") reject(err);
@@ -152,8 +163,8 @@ async function inWorktree<T>(
   }
 }
 
-async function mergeTip(dir: string, branch: string, tip: string, config: readonly string[] = []): Promise<string> {
-  const result = await git(dir, [...config, "merge", "--no-edit", tip]);
+async function mergeTip(dir: string, branch: string, tip: string, config: GitConfig = []): Promise<string> {
+  const result = await git(dir, ["merge", "--no-edit", tip], config);
   if (result.code !== 0) {
     if (await resolve(dir, "MERGE_HEAD")) {
       const aborted = await git(dir, ["merge", "--abort"]);
@@ -171,6 +182,20 @@ async function checkAt(dir: string, command: string, head: string): Promise<bool
   return await runCheck(dir, command) && (await resolve(dir, "HEAD")) === head;
 }
 
+async function mergeConfig(dir: string): Promise<[string, string][]> {
+  const out = await git(dir, ["config", "--null", "--get-regexp", "^(merge|gpg)\\.|^(commit\\.gpgsign|user\\.signingkey)$"]);
+  if (out.code !== 0 && out.code !== 1) throw operational("cannot read integration merge policy");
+  return out.stdout.split("\0").filter(Boolean).map((entry) => {
+    const separator = entry.indexOf("\n");
+    if (separator === -1) return [entry, "true"];
+    const key = entry.slice(0, separator);
+    const value = entry.slice(separator + 1);
+    const sshFile = key === "gpg.ssh.allowedsignersfile" || key === "gpg.ssh.revocationfile";
+    const relative = value && !isAbsolute(value) && !value.startsWith("~") && !value.startsWith("%(prefix)/");
+    return [key, sshFile && relative ? resolvePath(dir, value) : value];
+  });
+}
+
 async function checkedMerge(
   dir: string, ref: string, before: string, branch: string, tip: string, command: string,
 ): Promise<string> {
@@ -178,9 +203,15 @@ async function checkedMerge(
   const options = await git(dir, ["config", "--get", optionsKey]);
   if (options.code !== 0 && options.code !== 1) throw operational(`cannot read ${optionsKey}`);
   const mode = options.code === 0 ? "candidate" : "detached";
+  const targetConfig = await mergeConfig(dir);
   const head = await inWorktree(dir, before, mode, async (candidate, scratch) => {
-    const config = scratch ? ["-c", `branch.${scratch}.mergeOptions=${options.stdout.replace(/\n$/, "")}`] : [];
+    const config: GitConfig = scratch
+      ? [...targetConfig, [`branch.${scratch}.mergeOptions`, options.stdout.replace(/\n$/, "")]]
+      : targetConfig;
     const merged = await mergeTip(candidate, branch, tip, config);
+    if ((await git(candidate, ["merge-base", "--is-ancestor", tip, merged])).code !== 0) {
+      throw operational(`merge did not commit reviewed branch '${branch}'`);
+    }
     return await checkAt(candidate, command, merged) ? merged : undefined;
   });
   if (!head) {
@@ -195,8 +226,8 @@ async function checkedMerge(
   }
   // mergeTip already applied the signature policy to the reviewed tip, not the generated merge commit.
   const result = await git(dir, [
-    "-c", `${optionsKey}=`, "merge", "--ff-only", "--no-autostash", "--no-verify-signatures", head,
-  ]);
+    "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-verify-signatures", head,
+  ], [[optionsKey, ""]]);
   if (result.code !== 0) throw operational(`cannot publish checked merge for '${branch}': ${result.stderr.trim()}`);
   return head;
 }
