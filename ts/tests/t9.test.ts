@@ -1,7 +1,8 @@
+import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ack, apply, EXPIRY_DAYS, findingId } from "../src/auditor/ack.js";
 import { ackFinding, runAuditor, runDeterministicPrechecksAt } from "../src/auditor/index.js";
 import { dateHour } from "../src/auditor/clock.js";
@@ -153,15 +154,19 @@ describe("T9 retention loops and local tools", () => {
   it("cancels an active scorer on daemon shutdown without skipping unscored runs", async () => {
     endedRuns(db);
     const scorer = path.join(ws.root, "scorer");
-    writeFileSync(scorer, '#!/bin/sh\nprintf "started\\n" >> "$(dirname "$0")/scorer-started"\nexec sleep 2\n', { mode: 0o700 });
+    writeFileSync(scorer, '#!/bin/sh\nsleep 3 &\nprintf "%s\\n" "$!" >> "$(dirname "$0")/scorer-started"\nwait\n', { mode: 0o700 });
     db.prepare("INSERT INTO setting VALUES (?, ?)").run("limits.supervisor_scorer", JSON.stringify(scorer));
     db.prepare("UPDATE schedule SET cursor_ms = 0, next_due_ms = 0 WHERE name = ?").run(SCORE_JOB);
     const daemon = Daemon.new(ws.runsDir());
     const watcher = new AbortController();
     let done: Promise<void> | undefined;
     try {
+      const timeout = AbortSignal.timeout(2000);
       await new Promise<void>((resolve, reject) => {
-        watch(ws.root, { signal: watcher.signal }, (_event, name) => { if (name === "scorer-started") resolve(); });
+        timeout.addEventListener("abort", () => reject(timeout.reason), { once: true, signal: watcher.signal });
+        watch(ws.root, { signal: watcher.signal }, (event, name) => {
+          if (event === "change" && name === "scorer-started") resolve();
+        });
         done = daemon.serve();
         done.catch(reject);
       });
@@ -170,7 +175,13 @@ describe("T9 retention loops and local tools", () => {
       daemon.requestShutdown();
       await done;
     }
-    expect(readFileSync(path.join(ws.root, "scorer-started"), "utf8")).toBe("started\n");
+    const worker = readFileSync(path.join(ws.root, "scorer-started"), "utf8").trim();
+    expect(worker).toMatch(/^\d+$/);
+    await vi.waitFor(() => {
+      const state = spawnSync("ps", ["-o", "stat=", "-p", worker], { encoding: "utf8" });
+      expect(state.error).toBeUndefined();
+      expect(state.stdout.trim()).toMatch(/^(?:Z.*)?$/);
+    }, { timeout: 750 });
     expect(db.prepare("SELECT cursor_ms FROM schedule WHERE name = ?").get(SCORE_JOB)?.cursor_ms).toBe(0);
     expect(db.prepare("SELECT * FROM score").all()).toEqual([]);
     writeFileSync(scorer, '#!/bin/sh\ncat >/dev/null\nprintf \'{"score":2}\'\n', { mode: 0o700 });

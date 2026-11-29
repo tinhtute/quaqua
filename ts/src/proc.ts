@@ -35,9 +35,11 @@ export function outputWithin(
   return new Promise((resolve, reject) => {
     const signal = options.signal;
     signal?.throwIfAborted();
+    const ownGroup = signal !== undefined && process.platform !== "win32";
     const spawnOpts: SpawnOptions = {
       cwd: options.cwd,
       env: options.env,
+      detached: ownGroup,
       stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     };
 
@@ -51,7 +53,8 @@ export function outputWithin(
       settled = true;
       cleanup();
       try {
-        child.kill("SIGKILL");
+        if (ownGroup && child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
       } catch {
         // ignore if already exited
       }
