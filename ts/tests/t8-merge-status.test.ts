@@ -40,8 +40,9 @@ describe("merge queue", () => {
   it("uses a temporary worktree, merges the pinned commit, and converges on retry", async () => {
     const { git, sha, request } = repository();
     const before = git("worktree", "list", "--porcelain");
-    const first = run(request);
-    const retry = run(request);
+    const checked = { ...request, check: "test -f candidate.txt" };
+    const first = run(checked);
+    const retry = run(checked);
     expect(await first).toEqual([{ branch: "candidate", head: sha, merged_now: true }]);
     expect(await retry).toEqual([{ branch: "candidate", head: sha, merged_now: false }]);
     expect(git("symbolic-ref", "--short", "HEAD")).toBe("main");
@@ -104,6 +105,21 @@ describe("merge queue", () => {
     }
     await expect(run({ ...request, check: `${commit}; false` })).rejects.toMatchObject({ code: "base_broken" });
     expect(git("rev-parse", "HEAD")).toBe(base);
+  });
+
+  it("never publishes an unchecked candidate or discards a concurrent integration commit", async () => {
+    const { git, base, request } = repository();
+    git("switch", "demo-integ");
+    const target = `git -C "${request.repo}"`;
+    const check = `test -f candidate.txt && seen=$(${target} rev-parse HEAD) `
+      + `&& ${target} commit --quiet --allow-empty -m developer && test "$seen" = ${base}`;
+    await expect(run({ ...request, check })).rejects.toMatchObject({
+      code: "merge_failed", message: "integration worktree changed during merge check",
+    });
+    expect(git("log", "-1", "--format=%s")).toBe("developer");
+    expect(git("rev-parse", "HEAD^")).toBe(base);
+    expect(git("ls-files", "candidate.txt")).toBe("");
+    expect(git("status", "--porcelain")).toBe("");
   });
 
   it("accepts no RPC-supplied check, refuses peers, and uses the daemon setting", async () => {
