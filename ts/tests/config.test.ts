@@ -220,6 +220,20 @@ describe("config", () => {
     expect(() => config.importConfig(db, "[timers]\nat = 1979-02-30")).toThrow("invalid datetime");
   });
 
+  it("validates datetime drift without mismatching stored tags and TOML literals", () => {
+    const before = "[timers]\nat = 10:30:00.123456789\nlist = [10:30:00.123456789, { at = 1979-05-27 }]\n";
+    config.seed(db, before);
+    writeFileSync(ws.teamToml(), before);
+    expect(config.execConfig(db, ["validate"], ws.runsDir())).toBe("ok");
+
+    const edited = before.replace("at = 10:30:00.123456789", "at = 10:30:00.123456788");
+    writeFileSync(ws.teamToml(), edited);
+    expect(config.execConfig(db, ["validate"], ws.runsDir())).toContain(
+      "1 stored value(s) differ from team.toml",
+    );
+    expect(config.conflicts(db, edited)).toEqual([["timers.at", "10:30:00.123456789", "10:30:00.123456788"]]);
+  });
+
   it("uses explicit CoS launch settings and diagnoses missing and invalid keys", () => {
     expect(() => config.cosLaunch(db)).toThrow(/quaqua config set roles\.cos\.harness <harness>[\s\S]+roles\.cos\.model <model>[\s\S]+roles\.cos\.effort <effort>/);
     config.seed(db, config.ENGINE_DEFAULT);

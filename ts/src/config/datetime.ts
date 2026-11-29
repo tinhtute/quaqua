@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { parse } from "smol-toml";
 
 const DATE = /\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:\d{2})?)?|\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?/y;
+export const DATETIME_FIELD = "$__toml_private_datetime";
 
 export class TomlDatetime {
   readonly value: string;
@@ -9,7 +10,7 @@ export class TomlDatetime {
   constructor(raw: string) {
     const match = /^(?:(\d{4})-(\d{2})-(\d{2})(?:[Tt ]|$))?(?:(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?([Zz]|[+-]\d{2}:\d{2})?)?$/.exec(raw);
     const bad = () => new Error("invalid datetime '" + raw + "'");
-    if (!match) throw bad();
+    if (!match || !match[1] && (!match[4] || match[8])) throw bad();
     const [, year, month, day, hour, minute, second, fraction, offset] = match;
     let date = "";
     if (year !== undefined) {
@@ -33,8 +34,8 @@ export class TomlDatetime {
     this.value = date + (date && time ? "T" : "") + time + zone;
   }
 
-  toJSON(): { $__toml_private_datetime: string } {
-    return { $__toml_private_datetime: this.value };
+  toJSON(): Record<typeof DATETIME_FIELD, string> {
+    return { [DATETIME_FIELD]: this.value };
   }
 }
 
