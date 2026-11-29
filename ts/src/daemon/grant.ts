@@ -114,6 +114,26 @@ async function applyGrantChange(
   value: string,
   write: (db: DatabaseSync, nowMs: number) => void,
 ): Promise<JsonValue> {
+  // Notify before acquiring SQLite's write lock so async notification never
+  // stalls concurrent synchronous SQLite access on the event loop, and a
+  // change the owner was not told about never lands in the database.
+  const body = `${caller} set ${kind} ${subject} = ${value}`;
+  let failWhy: string | null = null;
+  try {
+    const reply = await ctx.herdr.notificationShow("quaqua: grant change", body, "request");
+    if (!reply.ok) {
+      failWhy = reply.body.trim().slice(0, 200);
+    }
+  } catch (err) {
+    failWhy = err instanceof Error ? err.message : String(err);
+  }
+  if (failWhy !== null) {
+    throw new RpcError(
+      "notify_failed",
+      `no grant change without anh iu's notification: ${failWhy}`,
+    );
+  }
+
   let db: DatabaseSync | undefined;
   try {
     db = openDb(path.join(ctx.runsDir, DB_FILE));
@@ -121,34 +141,9 @@ async function applyGrantChange(
     db.exec("BEGIN IMMEDIATE");
     try {
       write(db, now);
-      const res = db
-        .prepare(
-          "INSERT INTO grant_note (ts_ms, caller, kind, subject, value) VALUES (?, ?, ?, ?, ?)",
-        )
-        .run(now, caller, kind, subject, value);
-      const id = Number(res.lastInsertRowid);
-
-      // Notify before commit: a change the owner was not told about never stands.
-      const body = `${caller} set ${kind} ${subject} = ${value}`;
-      let failWhy: string | null = null;
-      try {
-        const reply = await ctx.herdr.notificationShow("quaqua: grant change", body, "request");
-        if (!reply.ok) {
-          failWhy = reply.body.trim().slice(0, 200);
-        }
-      } catch (err) {
-        failWhy = err instanceof Error ? err.message : String(err);
-      }
-
-      if (failWhy !== null) {
-        db.exec("ROLLBACK");
-        throw new RpcError(
-          "notify_failed",
-          `no grant change without anh iu's notification: ${failWhy}`,
-        );
-      }
-
-      db.prepare("UPDATE grant_note SET notified = 1 WHERE id = ?").run(id);
+      db.prepare(
+        "INSERT INTO grant_note (ts_ms, caller, kind, subject, value, notified) VALUES (?, ?, ?, ?, ?, 1)",
+      ).run(now, caller, kind, subject, value);
       db.exec("COMMIT");
       return { kind, subject, value, notified: true };
     } catch (err) {
