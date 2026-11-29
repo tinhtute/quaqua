@@ -6,7 +6,8 @@ import { checkOrchestration, refuse, type Refusal } from "../authority/policy.js
 import { protectedBranch } from "../authority/push.js";
 import type { Install } from "../cli/index.js";
 import { setting } from "../config/store.js";
-import { internalError, type FullDaemonCtx, type VerbRegistry } from "../daemon/types.js";
+import type { DaemonCtx, DaemonHost } from "../contracts/index.js";
+import { internalError } from "../daemon/types.js";
 import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../rpc/index.js";
 
 export interface Entry {
@@ -241,7 +242,7 @@ function parseRequest(args: RpcRequest["args"]): Request {
 
 const refusal = (r: Refusal) => new RpcError("refused", `${r.caller} -> ${r.target}: ${r.reason}`);
 
-export async function mergeVerb(ctx: FullDaemonCtx, req: RpcRequest): Promise<JsonValue> {
+export async function mergeVerb(ctx: DaemonCtx, req: RpcRequest): Promise<JsonValue> {
   const spec = parseRequest(req.args);
   const caller = req.caller;
   if (caller == null) throw new RpcError("refused", "merge needs an identified caller");
@@ -264,7 +265,7 @@ export async function mergeVerb(ctx: FullDaemonCtx, req: RpcRequest): Promise<Js
   }
 }
 
-export function register(daemon: VerbRegistry): void {
+export function register(daemon: Pick<DaemonHost, "registerVerb">): void {
   daemon.registerVerb("merge", mergeVerb);
 }
 

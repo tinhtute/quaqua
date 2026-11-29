@@ -1,8 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { checkMail, refuse } from "../authority/policy.js";
 import type { Install } from "../cli/index.js";
-import type { LiveHook } from "../daemon/supervisor.js";
-import { internalError, type FullDaemonCtx, type VerbRegistry } from "../daemon/types.js";
+import type { DaemonCtx, DaemonHost } from "../contracts/index.js";
+import type { LiveHook, Supervisor } from "../daemon/supervisor.js";
+import { internalError } from "../daemon/types.js";
 import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../rpc/index.js";
 import { command } from "./cli.js";
 import { mirror } from "./inbox_md.js";
@@ -13,6 +14,8 @@ export type AgentState = "stalled" | "blocked" | "done" | "exited";
 
 const WORKER_PREFIX = "worker:";
 const MAX_PAGE = 100;
+
+type MailCtx = DaemonCtx & { readonly supervisor?: Pick<Supervisor, "isRunning" | "signal"> };
 
 function arg(args: RpcRequest["args"], key: string): JsonValue | undefined {
   return args && typeof args === "object" && !Array.isArray(args) ? args[key] : undefined;
@@ -51,7 +54,7 @@ function transaction<T>(db: DatabaseSync, run: () => T): T {
   });
 }
 
-function owner(ctx: FullDaemonCtx, req: RpcRequest, op: string): string {
+function owner(ctx: DaemonCtx, req: RpcRequest, op: string): string {
   const caller = req.caller;
   if (caller == null) throw new RpcError(BAD_REQUEST, "no mailbox: a caller is needed");
   const to = text(req.args, "to");
@@ -62,7 +65,7 @@ function owner(ctx: FullDaemonCtx, req: RpcRequest, op: string): string {
   return caller;
 }
 
-export async function send(ctx: FullDaemonCtx, req: RpcRequest): Promise<JsonValue> {
+export async function send(ctx: MailCtx, req: RpcRequest): Promise<JsonValue> {
   const to = required(req.args, "to");
   const body = required(req.args, "body");
   if ([...body].length > 4096) throw new RpcError(BAD_REQUEST, "body over 4096 characters");
@@ -78,13 +81,13 @@ export async function send(ctx: FullDaemonCtx, req: RpcRequest): Promise<JsonVal
 type Delivery = { id: number; created: boolean; signalled: boolean };
 
 export function daemonMail(
-  ctx: FullDaemonCtx, to: string, kind: string, body: string, key?: string,
+  ctx: MailCtx, to: string, kind: string, body: string, key?: string,
 ): Promise<Delivery> {
   return deliver(ctx, DAEMON, to, kind, body, key);
 }
 
 async function deliver(
-  ctx: FullDaemonCtx, from: string, to: string, kind: string, body: string, key?: string,
+  ctx: MailCtx, from: string, to: string, kind: string, body: string, key?: string,
 ): Promise<Delivery> {
   const db = ctx.db;
   const now = Date.now();
@@ -116,7 +119,7 @@ async function deliver(
   let signalled = false;
   if (created) {
     for (const workflow of [`${WORKER_PREFIX}${to}`, to]) {
-      if (ctx.supervisor.isRunning(workflow)) {
+      if (ctx.supervisor?.isRunning(workflow)) {
         try {
           ctx.supervisor.signal(workflow, "mail", "mail", { id, from, kind });
           signalled = true;
@@ -133,7 +136,7 @@ async function deliver(
   return { id, created, signalled };
 }
 
-async function wakeIdle(ctx: FullDaemonCtx, to: string, from: string, kind: string): Promise<void> {
+async function wakeIdle(ctx: DaemonCtx, to: string, from: string, kind: string): Promise<void> {
   if (to === "cos") return;
   try {
     const reply = await ctx.herdr.agentGet(to);
@@ -151,7 +154,7 @@ async function wakeIdle(ctx: FullDaemonCtx, to: string, from: string, kind: stri
 const nonempty = (message: string) => message.trim() ? message : "no output";
 
 async function notifyOrTrace(
-  ctx: FullDaemonCtx, agent: string, state: string, title: string, body: string,
+  ctx: MailCtx, agent: string, state: string, title: string, body: string,
 ): Promise<void> {
   let why: string;
   try {
@@ -173,7 +176,7 @@ async function notifyOrTrace(
 }
 
 export async function stateMail(
-  ctx: FullDaemonCtx, agent: string, role: string, state: AgentState, detail: string,
+  ctx: MailCtx, agent: string, role: string, state: AgentState, detail: string,
 ): Promise<void> {
   const line = `${agent} (${role}) ${state}${detail}`;
   const result = await daemonMail(ctx, "cos", "state", line).catch(() => undefined);
@@ -193,7 +196,7 @@ function advance(db: DatabaseSync, who: string, upto: number): void {
   `).run(who, upto);
 }
 
-export function inbox(ctx: FullDaemonCtx, req: RpcRequest): JsonValue {
+export function inbox(ctx: DaemonCtx, req: RpcRequest): JsonValue {
   const to = owner(ctx, req, "mail.inbox");
   const limitArg = arg(req.args, "limit");
   const limit = typeof limitArg === "number" && Number.isSafeInteger(limitArg)
@@ -211,7 +214,7 @@ export function inbox(ctx: FullDaemonCtx, req: RpcRequest): JsonValue {
   return { to, mail };
 }
 
-export function ack(ctx: FullDaemonCtx, req: RpcRequest): JsonValue {
+export function ack(ctx: DaemonCtx, req: RpcRequest): JsonValue {
   const to = owner(ctx, req, "mail.ack");
   const upto = arg(req.args, "upto");
   if (typeof upto !== "number" || !Number.isSafeInteger(upto)) {
@@ -244,7 +247,7 @@ export const workflowLive: LiveHook = (supervisor, store, workflow) => {
   }
 };
 
-export function register(daemon: VerbRegistry & { onWorkflowLive?(hook: LiveHook): void }): void {
+export function register(daemon: Pick<DaemonHost, "registerVerb"> & { onWorkflowLive?(hook: LiveHook): void }): void {
   daemon.onWorkflowLive?.(workflowLive);
   daemon.registerVerb("mail.send", send);
   daemon.registerVerb("mail.inbox", inbox);

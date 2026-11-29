@@ -1,5 +1,5 @@
 import { CliError, rpcCall, type CliEnv, type CommandRun, type Install } from "../cli/index.js";
-import type { VerbRegistry } from "../daemon/types.js";
+import type { DaemonHost } from "../contracts/index.js";
 import { RpcError, type JsonValue } from "../rpc/index.js";
 import { arrangeFiltered } from "./arrange.js";
 import { HerdrPanes } from "./herdr.js";
@@ -52,7 +52,7 @@ export function leadCommand(spawn?: CommandRun, call = rpcCall): CommandRun {
 
 const record = (value: JsonValue | undefined) => value && typeof value === "object" && !Array.isArray(value) ? value : {};
 
-export function register(daemon: VerbRegistry): void {
+export function register(daemon: Pick<DaemonHost, "registerVerb">): void {
   daemon.registerVerb("grid.reconcile_scoped", async (ctx, req) => {
     const arg = record(req.args);
     const filter = {
