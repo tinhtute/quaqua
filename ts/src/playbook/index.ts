@@ -23,8 +23,8 @@ export function orchestratorBody(pb: Playbook): string {
 }
 
 export function extractPrincipleCitations(text: string): string[] {
-  const citations = [...text.matchAll(/(?<![A-Za-z0-9-])principle-[A-Za-z0-9_-]+/g)]
-    .map(m => m[0].replace(/[-_]+$/, "")).filter(s => s !== "principle");
+  const citations = [...text.matchAll(/(?<![A-Za-z0-9-])principle-([A-Za-z0-9_-]+)/g)]
+    .map(m => m[1]!.replace(/[-_]+$/, "")).filter(Boolean).map(name => `principle-${name}`);
   return [...new Set(citations)];
 }
 
@@ -160,8 +160,12 @@ export function playbookCmd(env: CliEnv, args: readonly string[]): string {
   const root = path.dirname(env.runsDir);
   dir ??= process.env.QUAQUA_PLAYBOOKS_DIR || path.join(root, "playbooks");
   principlesDir ??= process.env.QUAQUA_PRINCIPLES_DIR || path.join(root, "principles");
-  if (sub === "list" && name === undefined) return loadPlaybooks(dir, principlesDir).map(p => `${p.name} — ${p.when}`).join("\n");
-  if (sub === "show" && name !== undefined) return findPlaybook(name, dir, principlesDir).orchestrator;
+  try {
+    if (sub === "list" && name === undefined) return loadPlaybooks(dir, principlesDir).map(p => `${p.name} — ${p.when}\n`).join("");
+    if (sub === "show" && name !== undefined) return `${findPlaybook(name, dir, principlesDir).orchestrator.trim()}\n`;
+  } catch (err) {
+    throw new CliError(1, err instanceof Error ? err.message : String(err));
+  }
   throw usage();
 }
 

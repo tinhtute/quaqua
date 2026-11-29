@@ -18,13 +18,7 @@ const POLL_MS = 1_000;
 
 export interface SourceItem {
   key: string;
-  proposal?: NewProposal;
-  loop: number;
-  risk: "low" | "high";
-  observation: string;
-  evidence?: string | null;
-  recommendation?: string | null;
-  surface?: "rule" | "skill" | "config" | "protocol" | null;
+  proposal: NewProposal;
 }
 
 export interface Source {

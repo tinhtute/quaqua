@@ -3,13 +3,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ack, apply, EXPIRY_DAYS, findingId } from "../src/auditor/ack.js";
-import { runAuditor } from "../src/auditor/index.js";
-import { decide, file, taskFromProposal } from "../src/backlog/index.js";
+import { ackFinding, runAuditor, runDeterministicPrechecksAt } from "../src/auditor/index.js";
+import { decide, file, install as installBacklog, taskFromProposal } from "../src/backlog/index.js";
+import { Registry } from "../src/cli/index.js";
+import { Daemon } from "../src/daemon/index.js";
 import { tickAt } from "../src/daemon/schedule.js";
 import { openDb } from "../src/db/index.js";
 import { JOURNAL_SCHEMA_SQL } from "../src/engine/journal_sqlite.js";
+import { StaticPeerCredProvider } from "../src/identity/peer.js";
 import { CODE_LOOKUP_TOOLS, codeLookupConfig, enabledTools, zbrainCheck } from "../src/kb/index.js";
-import { loadPlaybooks, parsePlaybook } from "../src/playbook/index.js";
+import { extractPrincipleCitations, loadPlaybooks, parsePlaybook } from "../src/playbook/index.js";
+import { call, createRequest, responseIntoResult } from "../src/rpc/index.js";
 import { inject, setFor } from "../src/skills/index.js";
 import { pullNow, shippedSources } from "../src/source/index.js";
 import { permit, TemplateAgent } from "../src/supervisor/agent.js";
@@ -52,6 +56,31 @@ describe("T9 retention loops and local tools", () => {
     decide(db, low, "cos", true, "one project", 2);
     const task = taskFromProposal(db, low, "Fix", "engineer", null, 3);
     expect(taskFromProposal(db, low, "Duplicate", "engineer", null, 4)).toBe(task);
+  });
+
+  it("only accepts backlog decisions from the verified CoS", async () => {
+    db.exec("INSERT INTO project (id,slug,created_ms) VALUES (1,'repo',0)");
+    const id = file(db, { loop: 1, projectId: 1, change: projectChange, text: { observation: "Fix me" } }, 1);
+    const daemon = Daemon.new(ws.runsDir(), { disableBackgroundLoops: true });
+    const registry = new Registry();
+    installBacklog(registry, daemon);
+    let caller = "lead";
+    daemon.requirePeer({
+      resolve: async () => caller,
+      resolvePane: async () => ({ caller, pane: "test-pane" }),
+    }, new StaticPeerCredProvider({ pid: 1, uid: 1000 }));
+    let done: Promise<void> | undefined;
+    try {
+      await new Promise<string>((ready, reject) => { done = daemon.serve(ready); done.catch(reject); });
+      const decide = () => call(daemon.socket(), { ...createRequest("backlog.decide", { id, verdict: "approve" }), caller: "cos" });
+      expect((await decide()).error?.code).toBe("refused");
+      caller = "cos";
+      expect(responseIntoResult(await decide())).toEqual({ id, status: "approved", task_id: 1 });
+      expect(db.prepare("SELECT proposal_id, title FROM task").get()).toEqual({ proposal_id: id, title: "Fix me" });
+    } finally {
+      daemon.requestShutdown();
+      await done;
+    }
   });
 
   it("pulls deduplicated gate failures and owner ideas into the backlog", async () => {
@@ -132,10 +161,25 @@ describe("T9 retention loops and local tools", () => {
     expect(apply([newLine], store, EXPIRY_DAYS * 86400 + 2)[0]).toEqual([]);
   });
 
+  it("flags unresolved pipelines and missing mail citations without hiding live findings", async () => {
+    db.exec("INSERT INTO mail (sender, recipient, kind, body, created_ms) VALUES ('lead','cos','handoff','see runs/missing.md',1)");
+    writeFileSync(path.join(ws.runsDir(), "pipeline-port.md"), "- status: disputed\n");
+    const line = "- runs/pipeline-port.md: status disputed but no memory/YYYY-MM-DD.md line names pipeline-port";
+    const live = "- mail #1 (lead): handoff cites 'runs/missing.md' that does not exist";
+    expect(runDeterministicPrechecksAt(ws.root, [2026, 11, 29], Date.now() / 1000)).toEqual([line, live]);
+    const out = path.join(ws.root, "audit.md");
+    await runAuditor({ repo: ws.root, out, dryRun: true });
+    expect(readFileSync(out, "utf8")).toContain(`[ack id: ${findingId(line)}]`);
+    ackFinding(ws.root, findingId(line));
+    await runAuditor({ repo: ws.root, out, dryRun: true });
+    expect(readFileSync(out, "utf8")).toContain(`${live}\n\n## Workers\n- none\n\nVerdict: 1 findings`);
+  });
+
   it("loads shipped playbooks and keeps skill and code access scoped to roles", () => {
     const principles = path.join(testTemplates, "principles");
     const books = loadPlaybooks(path.join(testTemplates, "playbooks"), principles);
     expect(books.map(b => b.name)).toContain("feature");
+    expect(extractPrincipleCitations("principle-_ and principle-prove-it-works")).toEqual(["principle-prove-it-works"]);
     expect(() => parsePlaybook("---\nname: example\nwhen: anytime\n---\n## Orchestrator\n## Worker\n1. See principle-absent", principles))
       .toThrow("unknown principle");
     expect(defaults()).toHaveLength(17);

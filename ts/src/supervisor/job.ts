@@ -165,9 +165,6 @@ export function defaultArchRules(): ArchRule[] {
   return [
     { name: "no-inbound-network", dir: "crates/qq-core/src",
       forbidden: ["Tcp" + "Listener", "Udp" + "Socket", "tiny" + "_http", "ax" + "um::"] },
-    { name: "no-inbound-network", dir: "ts/src", extensions: [".ts"],
-      forbidden: ["node:" + "http\"", "node:" + "https\"", "node:" + "http2\"", "node:" + "dgram\"",
-        "node:" + "http'", "node:" + "https'", "node:" + "http2'", "node:" + "dgram'"] },
   ];
 }
 

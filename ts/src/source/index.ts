@@ -12,10 +12,7 @@ export const IDEA_SOURCE = "idea-inbox";
 export function fileOnce(db: DatabaseSync, name: string, item: SourceItem, nowMs: number): number | null {
   return transaction(db, () => {
     if (db.prepare("SELECT 1 FROM source_cursor WHERE source = ? AND key = ?").get(name, item.key)) return null;
-    const id = item.proposal ? file(db, item.proposal, nowMs) : Number(db.prepare(
-      "INSERT INTO proposal (loop, risk, observation, evidence, recommendation, surface, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    ).run(item.loop, item.risk, item.observation, item.evidence ?? null, item.recommendation ?? null,
-      item.surface ?? null, nowMs).lastInsertRowid);
+    const id = file(db, item.proposal, nowMs);
     db.prepare("INSERT INTO source_cursor (source, key, proposal_id, ts_ms) VALUES (?, ?, ?, ?)").run(name, item.key, id, nowMs);
     return id;
   });
@@ -26,11 +23,7 @@ function tableExists(db: DatabaseSync, name: string): boolean {
 }
 
 function sourceItem(key: string, proposal: NewProposal): SourceItem {
-  return {
-    key, proposal, loop: proposal.loop, risk: proposal.projectId == null ? "high" : "low",
-    observation: proposal.text.observation ?? "",
-    evidence: proposal.text.evidence ?? null, recommendation: proposal.text.recommendation ?? null,
-  };
+  return { key, proposal };
 }
 
 export class FailureSource implements Source {
