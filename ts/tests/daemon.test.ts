@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AGENT_ONLY,
   PRINCIPAL,
@@ -290,6 +290,42 @@ describe("daemon peer gate & caller.lookup", () => {
 });
 
 describe("daemon watchers", () => {
+  it("delivers a report armed on the first advance of a recovered workflow", async () => {
+    const ws = new TestWorkspace("daemon-recover-report");
+    const store = Store.open(ws.dbPath());
+    const abort = new AbortController();
+    const id = "wf-recover-report";
+    const reportFile = path.join(ws.runsDir(), "report.md");
+    const events: WorkflowEvent[] = [];
+    let reportWatch: ReturnType<typeof watchReport> | undefined;
+    const sup = new Supervisor(store, new Map([
+      ["w", (): WorkflowDriver => ({
+        advance(_journal, batch) {
+          if (!reportWatch) reportWatch = watchReport(reportFile, id, sup, abort.signal);
+          events.push(...batch);
+          return { kind: batch.length ? "completed" : "running" };
+        },
+        nextDeadline: () => null,
+      })],
+    ]));
+    try {
+      store.registerWorkflow(id, "w", Date.now());
+      fs.writeFileSync(reportFile, "report after restart", "utf8");
+      expect(await sup.recover()).toEqual([id]);
+      await vi.waitFor(() => expect(store.workflow(id)?.state).toBe("completed"));
+      expect(events).toEqual([{
+        kind: "signal", source: "report", name: "appeared",
+        payload: { path: reportFile, bytes: 20 },
+      }]);
+    } finally {
+      abort.abort();
+      await reportWatch?.done;
+      await sup.shutdown();
+      store.close();
+      ws.cleanup();
+    }
+  });
+
   it("watchAgent and watchReport deliver signals into supervisor", async () => {
     const ws = new TestWorkspace("daemon-watch");
     try {

@@ -238,11 +238,11 @@ export class Supervisor {
       finished: false,
       done: Promise.resolve(),
     };
+    this.loops.set(id, slot);
     slot.done = this.runLoop(id, driver, queue, skipInitialAdvance).finally(() => {
       slot.finished = true;
       queue.close();
     });
-    this.loops.set(id, slot);
   }
 
   private async runLoop(
