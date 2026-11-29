@@ -42,9 +42,11 @@ describe("daemon/schedule", () => {
           pull: () => [
             {
               key: "k1",
-              loop: 1,
-              risk: "low",
-              observation: "something failed",
+              proposal: {
+                loop: 1, projectId: null,
+                change: { reversible: true, projects: 0, surfaces: [], externalEffect: false },
+                text: { observation: "something failed" },
+              },
             },
           ],
         };

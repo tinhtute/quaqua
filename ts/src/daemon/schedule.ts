@@ -2,25 +2,24 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { openDb } from "../db/index.js";
 import { DB_FILE } from "../db/path.js";
+import { FAILURE_SOURCE, IDEA_SOURCE, fileOnce, shippedSources } from "../source/index.js";
+import type { NewProposal } from "../backlog/index.js";
+import { dateHour } from "../auditor/clock.js";
+import { TemplateAgent } from "../supervisor/agent.js";
+import { defaultArchRules, defaultStaticChecks, ExecScorer, runSensors, SCORE_JOB, scoreNewRuns } from "../supervisor/job.js";
+import { loadOrDefault, rubricsPath } from "../supervisor/rubric.js";
 import type { WatchHandle } from "./watch.js";
 
-export const SCORE_JOB = "supervisor.score";
 export const SENSORS_JOB = "supervisor.sensors";
 export const SCORER_SETTING = "limits.supervisor_scorer";
-export const FAILURE_SOURCE = "failure";
-export const IDEA_SOURCE = "idea";
+export { FAILURE_SOURCE, IDEA_SOURCE, SCORE_JOB };
 
 const SOURCE_INTERVAL_MS = 300_000;
 const POLL_MS = 1_000;
 
 export interface SourceItem {
   key: string;
-  loop: number;
-  risk: "low" | "high";
-  observation: string;
-  evidence?: string | null;
-  recommendation?: string | null;
-  surface?: "rule" | "skill" | "config" | "protocol" | null;
+  proposal: NewProposal;
 }
 
 export interface Source {
@@ -88,37 +87,7 @@ export function nextScheduleDeadline(db: DatabaseSync): number | null {
 }
 
 /** Default idempotent filing into `proposal` + `source_cursor`. */
-export function defaultFileOnce(
-  db: DatabaseSync,
-  sourceName: string,
-  item: SourceItem,
-  nowMs: number,
-): number | null {
-  const existing = db
-    .prepare("SELECT proposal_id FROM source_cursor WHERE source = ? AND key = ?")
-    .get(sourceName, item.key) as { proposal_id: number } | undefined;
-  if (existing) return null;
-
-  const res = db
-    .prepare(
-      "INSERT INTO proposal (loop, risk, status, observation, evidence, recommendation, surface, created_ms) " +
-        "VALUES (?, ?, 'open', ?, ?, ?, ?, ?)",
-    )
-    .run(
-      item.loop,
-      item.risk,
-      item.observation,
-      item.evidence ?? null,
-      item.recommendation ?? null,
-      item.surface ?? null,
-      nowMs,
-    );
-  const proposalId = Number(res.lastInsertRowid);
-  db.prepare(
-    "INSERT INTO source_cursor (source, key, proposal_id, ts_ms) VALUES (?, ?, ?, ?)",
-  ).run(sourceName, item.key, proposalId, nowMs);
-  return proposalId;
-}
+export const defaultFileOnce = fileOnce;
 
 /**
  * Pulls every source whose schedule is due, files its new items once, and advances
@@ -206,8 +175,10 @@ export async function runDue(
   db: DatabaseSync,
   jobs: ScheduleJobs,
   nowMs: number,
+  signal?: AbortSignal,
 ): Promise<ScheduleRan> {
   const ran: ScheduleRan = { proposals: [], jobs: [], errors: [] };
+  if (signal?.aborted) return ran;
 
   const pullRes = await pullDue(db, jobs.sources, nowMs, jobs.fileOnce ?? defaultFileOnce);
   ran.proposals.push(...pullRes.filed);
@@ -215,7 +186,7 @@ export async function runDue(
     ran.errors.push(pullRes.error);
   }
 
-  if (claimJob(db, SCORE_JOB, nowMs)) {
+  if (!signal?.aborted && claimJob(db, SCORE_JOB, nowMs)) {
     if (jobs.scorer) {
       ran.jobs.push(SCORE_JOB);
       if (jobs.scoreNewRuns) {
@@ -230,7 +201,7 @@ export async function runDue(
     }
   }
 
-  if (claimJob(db, SENSORS_JOB, nowMs)) {
+  if (!signal?.aborted && claimJob(db, SENSORS_JOB, nowMs)) {
     ran.jobs.push(SENSORS_JOB);
     if (jobs.runSensors) {
       try {
@@ -247,11 +218,27 @@ export async function runDue(
 
 export type ScheduleJobsFactory = (runsDir: string, db: DatabaseSync) => ScheduleJobs;
 
+function defaultJobs(runsDir: string, db: DatabaseSync, signal?: AbortSignal): ScheduleJobs {
+  const root = path.dirname(runsDir);
+  return {
+    sources: shippedSources(root),
+    scorer: configuredScorer(db),
+    scoreNewRuns: (db, scorer, nowMs) =>
+      scoreNewRuns(db, loadOrDefault(rubricsPath(runsDir)), new ExecScorer(scorer.program), new TemplateAgent(), nowMs, signal),
+    runSensors: (db, nowMs) =>
+      runSensors(db, {
+        root, auditor: { dryRun: true, runsDir, out: path.join(root, "reports", "sensors", `audit-${dateHour(new Date(nowMs))}.md`) },
+        staticChecks: defaultStaticChecks(root), archRules: defaultArchRules(),
+      }, nowMs, signal),
+  };
+}
+
 /** One pass of the daemon schedule loop at `nowMs`. */
 export async function tickAt(
   runsDir: string,
   nowMs: number,
   jobsFactory?: ScheduleJobsFactory,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   let db: DatabaseSync | undefined;
   try {
@@ -261,8 +248,8 @@ export async function tickAt(
     }
     const jobs: ScheduleJobs = jobsFactory
       ? jobsFactory(runsDir, db)
-      : { sources: [], scorer: configuredScorer(db) };
-    const ran = await runDue(db, jobs, nowMs);
+      : defaultJobs(runsDir, db, signal);
+    const ran = await runDue(db, jobs, nowMs, signal);
     return ran.errors;
   } catch (err) {
     return [err instanceof Error ? err.message : String(err)];
@@ -310,7 +297,7 @@ export function spawnScheduleRunner(
   let finished = false;
   const done = (async () => {
     while (!signal.aborted) {
-      const errors = await tickAt(runsDir, Date.now(), jobsFactory);
+      const errors = await tickAt(runsDir, Date.now(), jobsFactory, signal);
       for (const e of errors) {
         console.error(`quaqua daemon: schedule: ${e}`);
       }
