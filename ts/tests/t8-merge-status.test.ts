@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { refusals } from "../src/authority/policy.js";
@@ -120,6 +120,41 @@ describe("merge queue", () => {
     expect(git("rev-parse", "HEAD^")).toBe(base);
     expect(git("ls-files", "candidate.txt")).toBe("");
     expect(git("status", "--porcelain")).toBe("");
+  });
+
+  it("preserves integration branch merge options during candidate preparation", async () => {
+    const { git, base, sha, request } = repository();
+    git("switch", "demo-integ");
+    git("config", "branch.demo-integ.mergeOptions", "--no-ff");
+    const before = git("worktree", "list", "--porcelain");
+    const [result] = await run({ ...request, check: "test -f candidate.txt" });
+    expect(result?.head).toBe(git("rev-parse", "HEAD"));
+    expect(git("rev-list", "--parents", "-1", "HEAD")).toBe(`${result?.head} ${base} ${sha}`);
+    expect(git("worktree", "list", "--porcelain")).toBe(before.replace(`HEAD ${base}`, `HEAD ${result?.head}`));
+    expect(git("branch", "--list", "qq-merge-*")).toBe("");
+  });
+
+  it("verifies the candidate's signature without requiring a signed merge commit", async () => {
+    const { git, base, request } = repository();
+    const key = join(ws.root, "test-signing-key");
+    const allowed = join(ws.root, "allowed-signers");
+    execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", key]);
+    writeFileSync(allowed, `test@example.invalid ${readFileSync(`${key}.pub`, "utf8")}`);
+    git("config", "gpg.format", "ssh");
+    git("config", "gpg.ssh.allowedSignersFile", allowed);
+    git("config", "user.signingKey", key);
+    git("config", "merge.verifySignatures", "true");
+    git("config", "merge.ff", "false");
+    git("switch", "demo-integ");
+    const checked = { ...request, check: "test -f candidate.txt" };
+    await expect(run(checked)).rejects.toThrow("does not have a GPG signature");
+    expect(git("rev-parse", "HEAD")).toBe(base);
+    git("switch", "candidate");
+    git("commit", "--amend", "-S", "--no-edit");
+    const signed = git("rev-parse", "HEAD");
+    git("switch", "demo-integ");
+    const [result] = await run({ ...checked, entries: [{ branch: "candidate", sha: signed }] });
+    expect(git("rev-list", "--parents", "-1", "HEAD")).toBe(`${result?.head} ${base} ${signed}`);
   });
 
   it("accepts no RPC-supplied check, refuses peers, and uses the daemon setting", async () => {

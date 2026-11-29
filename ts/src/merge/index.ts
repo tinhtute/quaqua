@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { checkOrchestration, refuse, type Refusal } from "../authority/policy.js";
 import { protectedBranch } from "../authority/push.js";
 import type { Install } from "../cli/index.js";
@@ -19,6 +19,7 @@ export interface Request {
   repo: string;
   integ: string;
   entries: readonly Entry[];
+  /** Runs in a fresh worktree; include any dependency setup the check needs. */
   check?: string | null;
 }
 
@@ -130,23 +131,29 @@ async function ensureBranch(dir: string, ref: string): Promise<void> {
 }
 
 async function inWorktree<T>(
-  repo: string, start: string, detached: boolean, work: (dir: string) => Promise<T>,
+  repo: string, start: string, mode: "attached" | "detached" | "candidate",
+  work: (dir: string, branch?: string) => Promise<T>,
 ): Promise<T> {
   const temp = await mkdtemp(join(tmpdir(), "qq-merge-"));
+  const branch = mode === "candidate" ? basename(temp) : undefined;
+  const args = branch ? ["-b", branch] : mode === "detached" ? ["--detach"] : [];
   let added = false;
   try {
-    const result = await git(repo, ["worktree", "add", ...(detached ? ["--detach"] : []), "--", temp, start]);
+    const result = await git(repo, ["worktree", "add", ...args, "--", temp, start]);
     if (result.code !== 0) throw operational(`cannot open a worktree on '${start}': ${result.stderr.trim()}`);
     added = true;
-    return await work(temp);
+    return await work(temp, branch);
   } finally {
-    if (added) await git(repo, ["worktree", "remove", "--force", "--", temp]).catch(() => {});
+    if (added) {
+      await git(repo, ["worktree", "remove", "--force", "--", temp]).catch(() => {});
+      if (branch) await git(repo, ["branch", "-D", "--", branch]).catch(() => {});
+    }
     await rm(temp, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-async function mergeTip(dir: string, branch: string, tip: string): Promise<string> {
-  const result = await git(dir, ["merge", "--no-edit", tip]);
+async function mergeTip(dir: string, branch: string, tip: string, config: readonly string[] = []): Promise<string> {
+  const result = await git(dir, [...config, "merge", "--no-edit", tip]);
   if (result.code !== 0) {
     if (await resolve(dir, "MERGE_HEAD")) {
       const aborted = await git(dir, ["merge", "--abort"]);
@@ -167,12 +174,17 @@ async function checkAt(dir: string, command: string, head: string): Promise<bool
 async function checkedMerge(
   dir: string, ref: string, before: string, branch: string, tip: string, command: string,
 ): Promise<string> {
-  const head = await inWorktree(dir, before, true, async (candidate) => {
-    const merged = await mergeTip(candidate, branch, tip);
+  const optionsKey = `branch.${ref.slice("refs/heads/".length)}.mergeOptions`;
+  const options = await git(dir, ["config", "--get", optionsKey]);
+  if (options.code !== 0 && options.code !== 1) throw operational(`cannot read ${optionsKey}`);
+  const mode = options.code === 0 ? "candidate" : "detached";
+  const head = await inWorktree(dir, before, mode, async (candidate, scratch) => {
+    const config = scratch ? ["-c", `branch.${scratch}.mergeOptions=${options.stdout.replace(/\n$/, "")}`] : [];
+    const merged = await mergeTip(candidate, branch, tip, config);
     return await checkAt(candidate, command, merged) ? merged : undefined;
   });
   if (!head) {
-    const basePassed = await inWorktree(dir, before, true, (base) => checkAt(base, command, before));
+    const basePassed = await inWorktree(dir, before, "detached", (base) => checkAt(base, command, before));
     throw basePassed
       ? new MergeError("check_failed", `check failed with '${branch}' merged; merge discarded`)
       : new MergeError("base_broken", `check fails on the integration base without '${branch}'; queue held`);
@@ -181,7 +193,10 @@ async function checkedMerge(
   if ((await resolve(dir, "HEAD")) !== before || !await clean(dir)) {
     throw operational("integration worktree changed during merge check");
   }
-  const result = await git(dir, ["merge", "--ff-only", "--no-autostash", head]);
+  // mergeTip already applied the signature policy to the reviewed tip, not the generated merge commit.
+  const result = await git(dir, [
+    "-c", `${optionsKey}=`, "merge", "--ff-only", "--no-autostash", "--no-verify-signatures", head,
+  ]);
   if (result.code !== 0) throw operational(`cannot publish checked merge for '${branch}': ${result.stderr.trim()}`);
   return head;
 }
@@ -237,7 +252,7 @@ async function runQueue(req: Request): Promise<Merged[]> {
   const existing = await findWorktree(req.repo, integRef);
   if (existing !== undefined) return applyPlan(existing, req, integRef, plan);
 
-  return inWorktree(req.repo, req.integ, false, (dir) => applyPlan(dir, req, integRef, plan));
+  return inWorktree(req.repo, req.integ, "attached", (dir) => applyPlan(dir, req, integRef, plan));
 }
 
 let lane: Promise<unknown> = Promise.resolve();
