@@ -1,9 +1,13 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 
 export const errorMessage = (err: unknown): string => err instanceof Error ? err.message : String(err);
 const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT";
+
+export function appendPath(root: string, relative: string): string {
+  return root === "" ? relative : root + (root.endsWith(sep) ? "" : sep) + relative;
+}
 
 export function md5Hex(bytes: string | Uint8Array): string {
   return createHash("md5").update(bytes).digest("hex");

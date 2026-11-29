@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CliError, rpcCall, type CliEnv, type Install } from "../cli/index.js";
 import { AGENT_ONLY, type DaemonCtx } from "../contracts/index.js";
@@ -350,7 +350,10 @@ export function configCmd(env: CliEnv, args: readonly string[]): Promise<string>
     case "diff":
     case "validate": {
       const i = argv.findIndex((a, i) => i > 0 && a !== "--yes");
-      if (i !== -1) argv[i] = resolve(argv[i]!);
+      if (i !== -1 && !isAbsolute(argv[i]!)) {
+        const cwd = process.cwd();
+        argv[i] = cwd + (cwd.endsWith(sep) ? "" : sep) + argv[i];
+      }
       break;
     }
     default: throw usage(HELP);

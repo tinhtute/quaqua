@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -155,4 +155,15 @@ it("reports usage errors and invokes the retag adapter only for plain writes", a
 it("calculates the same MD5 digests as the template lock", () => {
   expect(md5Hex("")).toBe("d41d8cd98f00b204e9800998ecf8427e");
   expect(md5Hex("abc")).toBe("900150983cd24fb0d6963f7d28e17f72");
+});
+
+it("follows symlinks before resolving parent segments in the workspace target", async () => {
+  const physical = join(ws.root, "physical");
+  mkdirSync(join(physical, "child"), { recursive: true });
+  mkdirSync(join(ws.root, "lexical"));
+  const link = join(ws.root, "lexical", "link");
+  symlinkSync(join(physical, "child"), link, "junction");
+  await run(link + "/../workspace", false, false);
+  expect(readFileSync(join(physical, "workspace", "team.toml"))).toEqual(workspaceAsset("team.toml"));
+  expect(existsSync(join(ws.root, "lexical", "workspace"))).toBe(false);
 });

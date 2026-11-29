@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { CliError, type CliEnv, type Install } from "../cli/index.js";
 import { workspaceAsset } from "./assets.js";
-import { errorMessage, isFile, md5Hex, readIfPresent, setMode, writeFile } from "./files.js";
+import { appendPath, errorMessage, isFile, md5Hex, readIfPresent, setMode, writeFile } from "./files.js";
 import { runGitHooks, wireGitHooks } from "./hooks.js";
 import { SEEDS } from "./seeds.js";
 import { TABLE } from "./table.js";
@@ -24,7 +24,7 @@ function object(value: unknown): value is Record<string, unknown> {
 }
 
 function readLock(root: string): Map<string, LockEntry> {
-  const path = join(root, LOCK);
+  const path = appendPath(root, LOCK);
   if (!isFile(path)) return new Map();
   const bytes = readIfPresent(path);
   if (bytes === null) throw new Error("init: cannot read " + path);
@@ -46,7 +46,7 @@ function readLock(root: string): Map<string, LockEntry> {
 
 function saveLock(root: string, files: Map<string, LockEntry>): void {
   const ordered = Object.fromEntries([...files.keys()].sort().map(key => [key, files.get(key)!]));
-  writeFile(join(root, LOCK), JSON.stringify({ engine: "quaqua", files: ordered }, null, 2) + "\n", 0o644);
+  writeFile(appendPath(root, LOCK), JSON.stringify({ engine: "quaqua", files: ordered }, null, 2) + "\n", 0o644);
 }
 
 function lines(s: string): string[] {
@@ -84,7 +84,7 @@ function ensureHook(doc: Record<string, unknown>, [event, matcher, needle]: type
 }
 
 function mergeMemoryHooks(root: string, dry: boolean, lock: Map<string, LockEntry>): string | undefined {
-  const path = join(root, SETTINGS);
+  const path = appendPath(root, SETTINGS);
   let body: Buffer;
   try {
     body = readFileSync(path);
@@ -117,24 +117,24 @@ export async function runWith(root: string, update: boolean, dry: boolean, accep
   for (const rel of accept) {
     const mode = TABLE.get(rel);
     if (mode === undefined) throw new Error("init: --accept " + rel + ": not a managed template file");
-    const bytes = readIfPresent(join(root, rel));
+    const bytes = readIfPresent(appendPath(root, rel));
     if (bytes === null) throw new Error("init: --accept " + rel + ": no local file to accept");
     const have = md5Hex(bytes), want = md5Hex(workspaceAsset(rel));
     lock.set(rel, { md5: want, mode, ...(have === want ? {} : { accepted: have }) });
     log.push((dry ? "would accept " : "accept ") + rel);
-    const pending = join(root, ".quaqua/pending", rel);
+    const pending = appendPath(root, ".quaqua/pending/" + rel);
     if (!dry && isFile(pending)) rmSync(pending);
   }
   if (!update) {
     for (const d of PRIVATE_DIRS) {
-      const dest = join(root, d);
+      const dest = appendPath(root, d);
       if (statSync(dest, { throwIfNoEntry: false })?.isDirectory()) continue;
       if (!dry) mkdirSync(dest, { recursive: true });
       log.push((dry ? "would create " : "created ") + d + "/");
     }
   }
   for (const [rel, mode] of TABLE) {
-    const dst = join(root, rel);
+    const dst = appendPath(root, rel);
     const bytes = workspaceAsset(rel), want = md5Hex(bytes);
     const local = readIfPresent(dst), have = local === null ? null : md5Hex(local);
     const entry = lock.get(rel);
@@ -155,11 +155,11 @@ export async function runWith(root: string, update: boolean, dry: boolean, accep
       conflicts++;
       const pending = ".quaqua/pending/" + rel;
       log.push("conflict " + rel + " -> " + pending + " (" + differingLines(local!, bytes) + " lines differ; diff " + rel + " " + pending + ")");
-      if (!dry) writeFile(join(root, pending), bytes, mode);
+      if (!dry) writeFile(appendPath(root, pending), bytes, mode);
     }
   }
   for (const [rel, body] of SEEDS) {
-    const dest = join(root, rel);
+    const dest = appendPath(root, rel);
     if (existsSync(dest)) continue;
     log.push((dry ? "would write" : "write") + " seed " + rel);
     if (!dry) writeFile(dest, body, 0o644);

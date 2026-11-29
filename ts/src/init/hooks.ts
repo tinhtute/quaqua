@@ -40,7 +40,7 @@ export async function wireGitHooks(root: string): Promise<string | null> {
 export async function runGitHooks(repo: string): Promise<string> {
   let root: string;
   try {
-    root = realpathSync(repo);
+    root = realpathSync.native(repo);
   } catch (err) {
     throw new Error("init --git-hooks: cannot resolve " + repo + ": " + errorMessage(err));
   }

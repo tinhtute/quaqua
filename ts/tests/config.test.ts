@@ -1,6 +1,6 @@
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { relative } from "node:path";
+import { join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -270,6 +270,14 @@ describe("CLI and daemon registration", () => {
     try {
       expect(await reg.dispatch(context, ["config", "import", relative(process.cwd(), fixturePath)])).toBe(0);
       expect(log).toHaveBeenCalledWith("imported 5 kinds");
+      const physical = join(ws.root, "physical");
+      mkdirSync(join(physical, "child"), { recursive: true });
+      const link = join(ws.root, "link");
+      symlinkSync(join(physical, "child"), link, "junction");
+      writeFileSync(join(physical, "alternatives.toml"), '[limits]\nextra = 3\n');
+      writeFileSync(join(ws.root, "alternatives.toml"), '[limits]\nextra = 8\n');
+      expect(await reg.dispatch(context, ["config", "import", relative(process.cwd(), link) + "/../alternatives.toml"])).toBe(0);
+      expect(config.setting(db, "limits.extra")).toBe(3);
       expect(await reg.dispatch(context, ["roster"])).toBe(0);
       expect(log).toHaveBeenLastCalledWith(expect.stringContaining("ni\tclaude/opus-5.5"));
       for (const args of [[], ["bogus"], ["set", "limits.depth"], ["import"]]) {
