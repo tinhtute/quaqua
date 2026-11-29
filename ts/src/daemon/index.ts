@@ -95,6 +95,23 @@ const PING_TIMEOUT_MS = 1_000;
 /** Maximum buffered bytes for a single newline-delimited RPC request. */
 const MAX_REQUEST_BYTES = 1024 * 1024;
 
+/** Returns true if a process is actively accepting connections on Unix `sockPath`. */
+function isSocketListening(sockPath: string, timeoutMs = 300): Promise<boolean> {
+  return new Promise((resolve) => {
+    const conn = net.createConnection({ path: sockPath });
+    let done = false;
+    const finish = (listening: boolean) => {
+      if (done) return;
+      done = true;
+      conn.destroy();
+      resolve(listening);
+    };
+    conn.setTimeout(timeoutMs, () => finish(false));
+    conn.once("connect", () => finish(true));
+    conn.once("error", () => finish(false));
+  });
+}
+
 /**
  * Verbs that a Principal caller (same UID as the daemon, outside any agent pane)
  * is allowed to invoke. Every other verb is agent-only and refused with `agent_only`.
@@ -388,6 +405,10 @@ export class Daemon implements DaemonHost, VerbRegistry {
     const lock: FileLockHandle | null = this._lockProvider.tryLockExclusive(lockPath);
     if (!lock) {
       throw new Error(`another daemon already holds ${lockPath}`);
+    }
+    if (await isSocketListening(this._socket)) {
+      lock.release();
+      throw new Error(`another daemon is already listening on ${this._socket}`);
     }
 
     const store = Store.open(path.join(this._runsDir, DB_FILE));
