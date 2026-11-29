@@ -77,7 +77,9 @@ export function scanShell(source: string): ShellScan {
         const op = text.slice(start, i + 1);
         if (text[i + 1] === "&") {
           i++;
-          while (/[a-zA-Z0-9_.~-]/.test(text[i + 1] ?? "")) i++;
+          const fd = /^\s*(?:[0-9]+|-)(?=$|[\s;|&()<>])/.exec(text.slice(i + 1));
+          if (fd && !fd[0].includes("\n")) i += fd[0].length;
+          else redirect = op.includes(">") ? "write" : "read";
         } else if ([...op].filter((part) => part === "<").length === 2) {
           redirect = text[i + 1] === "-" ? "hereTabs" : "here";
           if (redirect === "hereTabs") i++;

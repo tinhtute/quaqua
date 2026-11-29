@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { gateEvaluate, gateEvaluateIn, gateEvaluateReader, gateAskJson } from "../src/authority/index.js";
-import { tokenize } from "../src/authority/tokenizer.js";
+import { scanShell, tokenize } from "../src/authority/tokenizer.js";
 
 const bash = (command: string, cwd?: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd });
 describe("Rust authority gate command cases", () => {
@@ -168,6 +168,14 @@ describe("gate inputs and approval flow", () => {
     expect(tokenize("cat <<-EOF\n\tliteral text\n\tEOF\necho \"a b\" $(printf c) >out")).toEqual([
       ["cat"], ["printf", "c"], ["echo", "a b"],
     ]);
+  });
+  it("records both-stream file redirects without treating FD duplications as files", async () => {
+    for (const cmd of ["echo x >& USER.md", 'echo x >&"USER.md"', "echo x &> USER.md"]) {
+      expect(scanShell(cmd)).toMatchObject({ commands: [["echo", "x"]], redirects: ["USER.md"] });
+      expect((await gateEvaluateIn({ runsDir: "/workspace/runs", lookupCaller: () => "cos" },
+        bash(cmd, "/workspace"))).kind).toBe("block");
+    }
+    expect(scanShell("echo x 2>&1 >& 2 2>&-")).toMatchObject({ commands: [["echo", "x"]], redirects: [] });
   });
   it.each([
     "gh pr merge 12", "gh pr merge 12 --repo owner/repo --squash --delete-branch --match-head-commit abc0123",
