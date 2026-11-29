@@ -111,6 +111,7 @@ export class Supervisor {
   private readonly kinds: Map<string, Factory>;
   private readonly liveHooks: LiveHook[] = [];
   private readonly loops = new Map<string, Slot>();
+  private readonly starting = new Set<string>();
   private closed = false;
 
   constructor(store: Store, kinds: Map<string, Factory>) {
@@ -141,7 +142,7 @@ export class Supervisor {
       throw new Error("daemon is shutting down");
     }
     const existingSlot = this.loops.get(id);
-    if (existingSlot && !existingSlot.finished) {
+    if (this.starting.has(id) || (existingSlot && !existingSlot.finished)) {
       return false;
     }
     const row = this.store.workflow(id);
@@ -149,23 +150,28 @@ export class Supervisor {
       return false;
     }
 
-    const driver = await factory(id, input);
-    // First advance writes the replay base before registering the row.
-    const progress = await driver.advance(this.store.journal(), []);
-    this.store.registerWorkflow(id, kind, Date.now());
-    const live = progress.kind === "running";
-    if (progress.kind === "running") {
-      this.spawnLoop(id, driver, /* skipInitialAdvance */ true);
-    } else if (progress.kind === "completed") {
-      this.store.finishWorkflow(id, "completed", Date.now());
-    } else {
-      console.error(`quaqua daemon: workflow ${id} failed: ${progress.reason}`);
-      this.store.finishWorkflow(id, "failed", Date.now());
+    this.starting.add(id);
+    try {
+      const driver = await factory(id, input);
+      // First advance writes the replay base before registering the row.
+      const progress = await driver.advance(this.store.journal(), []);
+      this.store.registerWorkflow(id, kind, Date.now());
+      const live = progress.kind === "running";
+      if (progress.kind === "running") {
+        this.spawnLoop(id, driver, /* skipInitialAdvance */ true);
+      } else if (progress.kind === "completed") {
+        this.store.finishWorkflow(id, "completed", Date.now());
+      } else {
+        console.error(`quaqua daemon: workflow ${id} failed: ${progress.reason}`);
+        this.store.finishWorkflow(id, "failed", Date.now());
+      }
+      if (live) {
+        this.fireLive(id);
+      }
+      return true;
+    } finally {
+      this.starting.delete(id);
     }
-    if (live) {
-      this.fireLive(id);
-    }
-    return true;
   }
 
   /** Restarts the loop of every unfinished workflow whose kind is registered. */
