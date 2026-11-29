@@ -185,6 +185,30 @@ describe("pipeline state machine", () => {
       expect(execute).toHaveBeenCalledTimes(7);
     } finally { store.close(); }
   });
+
+  it("processes a queued cancellation before effects can merge after a clean review", async () => {
+    const f = fixture();
+    f.throughBuild();
+    f.complete("arm-2", { ReportFile: { Exists: true } });
+    f.complete("prompt-2", { Herdr: { Prompted: { name: "test-r1" } } });
+    const store = Store.open(join(temp(), "qq.db"));
+    const id = "pipeline:test";
+    const execute = vi.fn()
+      .mockReturnValueOnce({ ReportFile: { Content: "Verdict: clean" } })
+      .mockReturnValueOnce({ Git: { Sha: `${sha} ${base}` } })
+      .mockReturnValueOnce({ Git: { Merged: { sha: base } } });
+    const driver = taskDriver(id, new PipelineFlow(contract), f.state, { execute }, () => {});
+    try {
+      const journal = store.journal();
+      expect(await driver.advance(journal, [
+        { kind: "signal", source: "report", name: "appeared", payload: { path: f.state.report } },
+        { kind: "signal", source: "pipeline", name: "cancel", payload: null },
+      ])).toEqual({ kind: "completed" });
+      const terminal = journal.loadEvents(id, 0).find((event) => event.kind === "workflow_completed");
+      expect(JSON.parse(terminal!.payload_json)).toMatchObject({ status: "cancelled" });
+      expect(execute).toHaveBeenCalledExactlyOnceWith({ ReportFile: { Read: { path: f.state.report } } });
+    } finally { store.close(); }
+  });
 });
 
 describe("pipeline I/O", () => {

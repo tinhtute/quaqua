@@ -25,15 +25,13 @@ export function taskDriver<S, O>(
       if (state !== undefined && !engineJournal.loadLatestSnapshot(id)) {
         engineJournal.appendSnapshot(id, new SnapshotRecord(0, JSON.stringify(state)));
       }
-      for (const event of events.length === 0 ? [undefined] : events) {
-        const clock = new RealClock();
-        const result = await runUntilBlocked(workflow, id, state, engineJournal, effects, clock,
-          DEFAULT_RUNNER_OPTIONS, event ? [{ ...event, kind: "Signal" }] : []);
-        deadline = clock.nextDeadline() ?? null;
-        await afterAdvance(journal, result);
-        if (result.kind === "Completed") return { kind: "completed" };
-        if (result.kind === "Failed") return { kind: "failed", reason: result.reason };
-      }
+      const clock = new RealClock();
+      const result = await runUntilBlocked(workflow, id, state, engineJournal, effects, clock,
+        DEFAULT_RUNNER_OPTIONS, events.map((event) => ({ ...event, kind: "Signal" })));
+      deadline = clock.nextDeadline() ?? null;
+      await afterAdvance(journal, result);
+      if (result.kind === "Completed") return { kind: "completed" };
+      if (result.kind === "Failed") return { kind: "failed", reason: result.reason };
       return { kind: "running" };
     },
   };
