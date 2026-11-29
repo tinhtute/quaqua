@@ -143,6 +143,7 @@ export class Daemon implements DaemonHost, VerbRegistry {
   private readonly kinds = new Map<string, Factory>();
   private readonly liveHooks: LiveHook[] = [];
   private _serviceEnabled = false;
+  private _shutdownFn: (() => void) | null = null;
   private readonly opts: DaemonOptions;
 
   constructor(runsDir: string, opts: DaemonOptions = {}) {
@@ -205,8 +206,14 @@ export class Daemon implements DaemonHost, VerbRegistry {
     this._serviceEnabled = true;
   }
 
+  /** Triggers clean in-process shutdown of an active `serve()` call. */
+  requestShutdown(): void {
+    this._shutdownFn?.();
+  }
+
   private registerCoreVerbs(): void {
     const pingHandler = () => ({
+      pong: true,
       ok: true,
       pid: process.pid,
       socket: this._socket,
@@ -235,9 +242,9 @@ export class Daemon implements DaemonHost, VerbRegistry {
         "payload" in argsObj ? ((argsObj.payload as JsonValue | undefined) ?? null) : null;
       try {
         ctx.supervisor.signal(id, source, name, payload);
-        return { signaled: true, id, workflow: id };
+        return { delivered: true, signaled: true, id, workflow: id };
       } catch (err) {
-        throw new RpcError(BAD_REQUEST, err instanceof Error ? err.message : String(err));
+        throw new RpcError("no_such_workflow", err instanceof Error ? err.message : String(err));
       }
     };
     const statusHandler = (ctx: FullDaemonCtx, req: RpcRequest): JsonValue => {
@@ -259,11 +266,15 @@ export class Daemon implements DaemonHost, VerbRegistry {
         const snap = ctx.store.journal().loadLatestSnapshot(id);
         return {
           ...workflowRowToJson(row),
+          live: ctx.supervisor.isRunning(id),
           snapshot: snap ? (JSON.parse(snap.state_json) as JsonValue) : null,
         };
       }
       return {
-        workflows: ctx.store.workflows().map(workflowRowToJson),
+        workflows: ctx.store.workflows().map((w) => ({
+          ...workflowRowToJson(w),
+          live: ctx.supervisor.isRunning(w.id),
+        })),
       };
     };
 
@@ -356,6 +367,7 @@ export class Daemon implements DaemonHost, VerbRegistry {
         resolveServe();
       }
     };
+    this._shutdownFn = requestShutdown;
 
     const spawnAgentWatch = (workflow: string, agent: string): void => {
       const key = `${workflow}\0${agent}`;
@@ -434,6 +446,7 @@ export class Daemon implements DaemonHost, VerbRegistry {
 
       await serveDone;
     } finally {
+      this._shutdownFn = null;
       abort.abort();
       await Promise.allSettled(watches.map((w) => w.done));
       await supervisor.shutdown();
@@ -603,9 +616,7 @@ export async function daemonCmd(
     const d = factory ? factory() : Daemon.new(runsDir);
     d.enableService();
     const onSignal = () => {
-      void call(socketPath(runsDir), createRequest("daemon.stop", null)).catch(() => {
-        process.exit(0);
-      });
+      d.requestShutdown();
     };
     process.once("SIGINT", onSignal);
     process.once("SIGTERM", onSignal);
