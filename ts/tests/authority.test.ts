@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -167,6 +167,18 @@ describe("gate tiers and protected files", () => {
     db.prepare("INSERT INTO grant_full VALUES (?, 1, 'owner')").run(key);
     expect((await gateEvaluateIn(env(), hook("Bash", { command: `git -C '${repo}' tag v1` }, root))).kind).toBe("allow");
     expect((await gateEvaluateIn(env(), bash(`env -iC '${repo}' git tag v1`))).kind).toBe("ask");
+  });
+  it("resolves symlinks before .. when checking a git -C grant", async () => {
+    initRepo();
+    const target = join(root, "target");
+    mkdirSync(join(target, "child"), { recursive: true });
+    git(target, "init", "-q", "-b", "main");
+    symlinkSync(join(target, "child"), join(repo, "linked"));
+    expect(tier.repoKey(`${repo}/linked/..`)).toBe(tier.repoKey(target));
+    db.prepare("INSERT INTO grant_full VALUES (?, 1, 'owner')").run(tier.repoKey(repo));
+    for (const command of ["git -C linked/.. tag v1", "git -C linked -C .. tag v1"]) {
+      expect((await gateEvaluateIn(env(), bash(command))).kind).toBe("ask");
+    }
   });
   it("classifies branch deletion using the deleted ref and the current origin default", async () => {
     initRepo();

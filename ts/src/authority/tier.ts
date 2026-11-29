@@ -42,7 +42,7 @@ export function git(repo: string, args: readonly string[]): string | undefined {
 
 export function repoKey(path: string): string {
   let dir = path;
-  try { dir = realpathSync(path); } catch { /* No canonical path. */ }
+  try { dir = realpathSync.native(path); } catch { /* No canonical path. */ }
   const common = git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   return common === undefined ? dir : basename(common) === ".git" ? dirname(common) : common;
 }

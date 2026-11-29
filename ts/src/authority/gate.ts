@@ -189,7 +189,7 @@ function judge(hits: Hit[], caller: Caller, cwd: string, runsDir?: string): Verd
     if (hit.action === Action.MergeRequest) { reason = hit.reason; continue; }
     const raw = typeof hit.target === "string" ? expandHome(hit.target) : undefined;
     const known = hit.target !== null && (raw === undefined || (Boolean(raw) && !/[$\x60*?~]/.test(raw)));
-    const dir = raw && known ? resolve(cwd, raw) : cwd;
+    const dir = raw && known ? (isAbsolute(raw) ? raw : `${cwd}/${raw}`) : cwd;
     const action = hit.branch !== undefined && known ? branchDeleteClass(dir, hit.branch, hit.remote) : hit.action;
     if (action === Action.BranchDeleteUnmerged && known && runsDir && grantFull(runsDir, dir)) continue;
     const tier = known && runsDir ? effectiveContextTier(runsDir, dir, true) : Tier.High;

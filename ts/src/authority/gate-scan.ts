@@ -183,7 +183,7 @@ function git(args: readonly string[], depth: number, deep: boolean): Scan {
       const dir = args[++i];
       if (dir === undefined) target = null;
       else if (dir) target = isAbsolute(dir) || /^(~|\$HOME|\$\{HOME\})\//.test(dir)
-        ? dir : target === null ? null : target === undefined ? dir : join(target, dir);
+        ? dir : target === null ? null : target === undefined ? dir : `${target}/${dir}`;
     } else if (w === "--help" || w === "-h") return empty();
     else if (/^(--git-dir|--work-tree|--namespace|--super-prefix|--attr-source)$/.test(option)) {
       if (option === "--git-dir" || option === "--work-tree") target = null;
