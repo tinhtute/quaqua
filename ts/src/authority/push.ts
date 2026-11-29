@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,6 +37,15 @@ async function git(cwd: string, args: readonly string[], isolate = true): Promis
 async function ok(cwd: string, args: readonly string[]): Promise<string | undefined> {
   const out = await git(cwd, args);
   return out?.code === 0 ? out.text : undefined;
+}
+
+function upload(cwd: string, args: readonly string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, { cwd, env: gitEnv(true), stdio: "ignore" });
+    const fail = () => reject(new RpcError("push_failed", "git push failed"));
+    child.once("error", fail);
+    child.once("close", (code) => { if (code === 0) resolve(); else fail(); });
+  });
 }
 
 export async function plainBranch(repo: string, branch: string): Promise<boolean> {
@@ -108,7 +118,7 @@ async function pushChecked(repo: string, urls: readonly string[], branch: string
     const helpers = global?.code === 0 ? configPairs(global.text) : [];
     const args = helpers.length ? ["-c", "credential.helper=", ...helpers.flatMap(([k, v]) => ["-c", `${k}=${v}`])] : [];
     for (const url of urls) {
-      await run(repo, ["--git-dir", scratch, ...args, "push", "--", url, `${ref}:${ref}`], "git push failed");
+      await upload(repo, ["--git-dir", scratch, ...args, "push", "--", url, `${ref}:${ref}`]);
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

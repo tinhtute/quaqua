@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Registry } from "../src/cli/index.js";
 import type { DaemonCtx, DaemonHost } from "../src/contracts/index.js";
 import { migrate } from "../src/db/migrate.js";
+import * as proc from "../src/proc.js";
 import { INSTALL, checkMail, checkOrchestration, checkPrompt, checkQuestion, checkSpawn,
   gateEvaluateIn, protocol, push, refusals, resolve, tier } from "../src/authority/index.js";
 
@@ -256,8 +257,15 @@ describe("push Install seam", () => {
     await expect(handler(ctx, { verb: "push", caller: "peer-a", caller_pane: "a", args })).rejects.toMatchObject({ code: "refused" });
     await expect(handler(ctx, { verb: "push", caller: "lead-a", caller_pane: "a", args: { ...args, branch: "main" } }))
       .rejects.toThrow("main or default branch");
-    await expect(handler(ctx, { verb: "push", caller: "lead-a", caller_pane: "a", args }))
-      .resolves.toEqual({ pushed: true, remote: "origin", branch: "feature" });
+    const boundedGit = vi.spyOn(proc, "outputWithin");
+    try {
+      await expect(handler(ctx, { verb: "push", caller: "lead-a", caller_pane: "a", args }))
+        .resolves.toEqual({ pushed: true, remote: "origin", branch: "feature" });
+      expect(boundedGit.mock.calls.some(([, argv, limit]) => argv[0] === "ls-remote" && limit === 20_000)).toBe(true);
+      expect(boundedGit.mock.calls.some(([, argv]) => argv.includes("push"))).toBe(false);
+    } finally {
+      boundedGit.mockRestore();
+    }
     expect(git(remote, "rev-parse", "refs/heads/feature")).toBe(git(repo, "rev-parse", "refs/heads/feature"));
   });
 });
