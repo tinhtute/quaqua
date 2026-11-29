@@ -4,10 +4,11 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ack, apply, EXPIRY_DAYS, findingId } from "../src/auditor/ack.js";
 import { ackFinding, runAuditor, runDeterministicPrechecksAt } from "../src/auditor/index.js";
+import { dateHour } from "../src/auditor/clock.js";
 import { decide, file, install as installBacklog, taskFromProposal } from "../src/backlog/index.js";
 import { Registry } from "../src/cli/index.js";
 import { Daemon } from "../src/daemon/index.js";
-import { tickAt } from "../src/daemon/schedule.js";
+import { SENSORS_JOB, tickAt } from "../src/daemon/schedule.js";
 import { openDb } from "../src/db/index.js";
 import { JOURNAL_SCHEMA_SQL } from "../src/engine/journal_sqlite.js";
 import { StaticPeerCredProvider } from "../src/identity/peer.js";
@@ -159,6 +160,19 @@ describe("T9 retention loops and local tools", () => {
     expect(shown).toEqual([old]);
     expect(apply([newLine], ack(store, findingId(old))!, 2)[0]).toEqual([]);
     expect(apply([newLine], store, EXPIRY_DAYS * 86400 + 2)[0]).toEqual([]);
+  });
+
+  it("preserves an existing full audit from the same hour as a sensor run", async () => {
+    const now = Date.now();
+    const hour = dateHour(new Date(now));
+    const reports = path.join(ws.root, "reports");
+    mkdirSync(reports, { recursive: true });
+    const full = path.join(reports, `audit-${hour}.md`);
+    writeFileSync(full, "Verdict: model-only finding\n");
+    db.prepare("UPDATE schedule SET next_due_ms = ? WHERE name = ?").run(now, SENSORS_JOB);
+    expect(await tickAt(ws.runsDir(), now)).toEqual([]);
+    expect(readFileSync(full, "utf8")).toBe("Verdict: model-only finding\n");
+    expect(readFileSync(path.join(reports, `audit-sensors-${hour}.md`), "utf8")).toContain("Verdict: clean");
   });
 
   it("flags unresolved pipelines and missing mail citations without hiding live findings", async () => {

@@ -4,6 +4,7 @@ import { openDb } from "../db/index.js";
 import { DB_FILE } from "../db/path.js";
 import { FAILURE_SOURCE, IDEA_SOURCE, fileOnce, shippedSources } from "../source/index.js";
 import type { NewProposal } from "../backlog/index.js";
+import { dateHour } from "../auditor/clock.js";
 import { TemplateAgent } from "../supervisor/agent.js";
 import { defaultArchRules, defaultStaticChecks, ExecScorer, runSensors, SCORE_JOB, scoreNewRuns } from "../supervisor/job.js";
 import { loadOrDefault, rubricsPath } from "../supervisor/rubric.js";
@@ -224,7 +225,7 @@ function defaultJobs(runsDir: string, db: DatabaseSync): ScheduleJobs {
       scoreNewRuns(db, loadOrDefault(rubricsPath(runsDir)), new ExecScorer(scorer.program), new TemplateAgent(), nowMs),
     runSensors: (db, nowMs) =>
       runSensors(db, {
-        root, auditor: { dryRun: true },
+        root, auditor: { dryRun: true, out: path.join(root, "reports", `audit-sensors-${dateHour(new Date(nowMs))}.md`) },
         staticChecks: defaultStaticChecks(root), archRules: defaultArchRules(),
       }, nowMs),
   };
