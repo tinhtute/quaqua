@@ -44,12 +44,14 @@ export function defaultStateMail(
   } catch {
     // best-effort mail
   }
-  const sound = state === "blocked" ? "request" : "info";
-  void ctx.herdr
-    .notificationShow(`quaqua: ${role} ${name} ${state}`, body.slice(0, 512), sound)
-    .catch(() => {
-      // best-effort desktop alert
-    });
+  if (state !== "done") {
+    const sound = state === "blocked" ? "request" : "info";
+    void ctx.herdr
+      .notificationShow(`quaqua: ${role} ${name} ${state}`, body.slice(0, 512), sound)
+      .catch(() => {
+        // best-effort desktop alert
+      });
+  }
 }
 
 export const DEFAULT_WATCH_DEPS: WatchDeps = {
