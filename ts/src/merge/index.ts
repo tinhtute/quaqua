@@ -129,6 +129,17 @@ async function ensureBranch(dir: string, ref: string): Promise<void> {
   if (actual.code !== 0 || actual.stdout.trim() !== ref) throw operational("integration worktree changed branches");
 }
 
+async function checkAt(dir: string, command: string | undefined, ref: string, head: string): Promise<boolean> {
+  const passed = await runCheck(dir, command);
+  await ensureBranch(dir, ref);
+  return passed && (await resolve(dir, "HEAD")) === head;
+}
+
+async function resetTo(dir: string, head: string): Promise<void> {
+  const reset = await git(dir, ["reset", "--hard", head]);
+  if (reset.code !== 0) throw operational("reset --hard failed while undoing a merge");
+}
+
 async function applyPlan(
   dir: string, req: Request, integRef: string, plan: readonly { branch: string; tip: string }[],
 ): Promise<Merged[]> {
@@ -157,15 +168,13 @@ async function applyPlan(
     }
     const head = await resolve(dir, "HEAD");
     if (!head) throw operational("cannot read integration HEAD");
-    const passed = await runCheck(dir, command);
-    await ensureBranch(dir, integRef);
-    if ((await resolve(dir, "HEAD")) !== head) throw operational("integration HEAD moved during merge check");
-    if (!passed) {
-      const reset = await git(dir, ["reset", "--hard", before]);
-      if (reset.code !== 0) throw operational("reset --hard failed while undoing a merge");
-      throw await runCheck(dir, command)
-        ? new MergeError("check_failed", `check failed with '${branch}' merged; merge undone`)
-        : new MergeError("base_broken", `check fails on the integration base without '${branch}'; queue held`);
+    if (!await checkAt(dir, command, integRef, head)) {
+      await resetTo(dir, before);
+      if (await checkAt(dir, command, integRef, before)) {
+        throw new MergeError("check_failed", `check failed with '${branch}' merged; merge undone`);
+      }
+      await resetTo(dir, before);
+      throw new MergeError("base_broken", `check fails on the integration base without '${branch}'; queue held`);
     }
     merged.push({ branch, head, merged_now: true });
   }

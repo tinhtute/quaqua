@@ -92,6 +92,20 @@ describe("merge queue", () => {
     await expect(run(request)).rejects.toThrow("is dirty");
   });
 
+  it("rolls back the candidate and any commit made by a failed check", async () => {
+    const { git, base, request } = repository();
+    git("switch", "demo-integ");
+    const commit = "git commit --quiet --allow-empty -m check";
+    const checked = { ...request, check: `test ! -f candidate.txt || { ${commit}; false; }` };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(run(checked)).rejects.toMatchObject({ code: "check_failed" });
+      expect(git("rev-parse", "HEAD")).toBe(base);
+      expect(git("status", "--porcelain")).toBe("");
+    }
+    await expect(run({ ...request, check: `${commit}; false` })).rejects.toMatchObject({ code: "base_broken" });
+    expect(git("rev-parse", "HEAD")).toBe(base);
+  });
+
   it("accepts no RPC-supplied check, refuses peers, and uses the daemon setting", async () => {
     const { request, git, base } = repository();
     const db = openDb(ws.dbPath());
