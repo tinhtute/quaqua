@@ -1,0 +1,286 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { refusals, refuse } from "../src/authority/policy.js";
+import { seed } from "../src/config/index.js";
+import { openDb } from "../src/db/index.js";
+import { FakeHerdr, Reply, Verb } from "../src/herdr/index.js";
+import { TestWorkspace } from "../src/testkit/index.js";
+import { checkReviewModel, runLead, runWorker, workerSpawnAs, workerSpawnWith, type Ctx } from "../src/task/spawn_cmd.js";
+import { liveHarness, spawnWith, type SpawnSpec } from "../src/task/spawn.js";
+
+const fixture = fs.readFileSync(new URL("../../crates/qq-core/tests/fixtures/team.toml", import.meta.url), "utf8");
+let ws: TestWorkspace, db: DatabaseSync, herdr: FakeHerdr, ctx: Ctx, repo: string;
+const ready = { polls: 3, pollMs: 0, settlePolls: 0, settleMs: 0 };
+const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
+beforeEach(() => {
+  ws = new TestWorkspace("spawn");
+  db = openDb(path.join(ws.runsDir(), "qq.db"));
+  seed(db, fixture);
+  repo = path.join(ws.root, "example");
+  fs.mkdirSync(repo);
+  git("init", "-q", "-b", "main");
+  git("-c", "user.email=tests@example.invalid", "-c", "user.name=Test", "commit", "-qm", "base", "--allow-empty");
+  herdr = new FakeHerdr();
+  const start = herdr.agentStart.bind(herdr);
+  vi.spyOn(herdr, "agentStart").mockImplementation(async (name, ...args) => {
+    const reply = await start(name, ...args);
+    if (reply.ok) herdr.setStatus(name, "idle");
+    return reply;
+  });
+  ctx = {
+    db, herdr, runsDir: ws.runsDir(), anchor: herdr.seedPane("main"), nowMs: 1000,
+    deps: {
+      resolve: (h) => ({ harness: h.name, herdrKind: h.name, trustsFolderDialog: false,
+        launchArgs: (model, effort) => effort ? ["--model", model, "--effort", effort] : ["--model", model] }),
+      codeLookupArgs: () => [],
+      installHook: () => {},
+      checkReviewPair: (db, builder, reviewer) => {
+        if (reviewer === "suhuynh" && builder === "ni") {
+          refuse(db, builder, "review", reviewer, "same model");
+          throw new Error(`'${builder}' and '${reviewer}' resolve to the same model`);
+        }
+      },
+      farmId: () => "farm",
+      arrangePane: async () => ({ moved: [], unplaced: [] }),
+    },
+  };
+});
+afterEach(() => { db.close(); ws.cleanup(); vi.restoreAllMocks(); });
+
+const worker = (name: string, ...flags: string[]) => runWorker(ctx, [...flags, name, "sude", repo]);
+const spec = (name: string, pane: string): SpawnSpec => ({ name, pane, kind: "ni", role: "peer", projectId: null, spawnerId: null });
+const setting = (key: string, value: unknown) => db.prepare(
+  "INSERT INTO setting(key,value_json) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json")
+  .run(key, JSON.stringify(value));
+const agent = (name: string) => db.prepare("SELECT * FROM agent WHERE name=? ORDER BY id DESC LIMIT 1").get(name);
+const project = () => Number(db.prepare("INSERT INTO project(slug,repo_path,created_ms) VALUES ('example',?,1)").run(repo).lastInsertRowid);
+
+describe("worker spawn", () => {
+  it("lets purpose stand in for the kind and refuses a disagreement", async () => {
+    await expect(runWorker(ctx, ["--purpose", "build", "sude-one", repo])).resolves.toMatchObject({ kind: "sude" });
+    await expect(runWorker(ctx, ["--purpose", "build", "ni-one", "ni", repo])).rejects.toThrow("resolves to kind 'sude', not 'ni'");
+  });
+  it.each([
+    [["sude-one"], "missing <kind> and <repo-path>"],
+    [["sude-one", "sude"], "missing <repo-path>"],
+    [["--base"], "--base needs a value"],
+    [["--unknown"], "unknown flag --unknown"],
+  ])("names missing or invalid arguments %j", async (args, error) => {
+    await expect(runWorker(ctx, args)).rejects.toThrow(error);
+  });
+  it("validates the kind-prefix, ASCII, length, and -lead suffix", async () => {
+    await expect(worker("wrong-name")).rejects.toThrow("must be <kind>-<task>");
+    for (const name of ["sude-X", "sude-one-lead", "sude-this-name-is-too-long"]) {
+      await expect(worker(name)).rejects.toThrow("must be ascii [a-z0-9-]");
+    }
+  });
+  it("refuses bad base and unsupported review before creating a worktree", async () => {
+    await expect(worker("sude-one", "--base", "bad")).rejects.toThrow("not a known commit-ish");
+    await expect(runWorker(ctx, ["--review", "tieude-one", "tieude", repo])).rejects.toThrow("can_review = true");
+    expect(fs.existsSync(path.join(ws.root, ".wt"))).toBe(false);
+  });
+  it("records the requested base and starts the worktree there", async () => {
+    const base = git("rev-parse", "HEAD");
+    git("-c", "user.email=tests@example.invalid", "-c", "user.name=Test", "commit", "-qm", "next", "--allow-empty");
+    const placed = await worker("sude-one", "--base", base);
+    expect(git("rev-parse", placed.branch)).toBe(base);
+    expect(fs.readFileSync(path.join(ctx.runsDir, "sude-one.base"), "utf8")).toBe(base + "\n");
+  });
+  it("installs the fence, places metadata before start, and converges when repeated", async () => {
+    vi.spyOn(ctx.deps, "installHook").mockImplementation((_harness, wt) => { fs.mkdirSync(path.join(wt, ".qq")); });
+    const meta = vi.spyOn(herdr, "paneReportMetadata");
+    const first = await worker("sude-one");
+    ctx.deps.installHook = () => {};
+    expect(await worker("sude-one")).toEqual(first);
+    expect(fs.existsSync(path.join(first.worktree, ".qq"))).toBe(true);
+    expect(meta).toHaveBeenCalledWith(first.pane, "quaqua", [
+      ["grid_role", "worker"], ["grid_group", "example"], ["grid_owner", "cos"], ["grid_tab", "example-workers"],
+      ["grid_ready", "1"], ["grid_farm", "farm"],
+    ], undefined);
+    expect(agent("sude-one")).toMatchObject({ role: "peer", pane_id: first.pane, kind: "sude" });
+    expect(db.prepare("SELECT count(*) AS n FROM agent").get()?.n).toBe(1);
+  });
+  it("refuses a peer caller and enforces the weighted cap", async () => {
+    await worker("sude-owner");
+    await expect(runWorker({ ...ctx, caller: "sude-owner" }, ["sude-child", "sude", repo]))
+      .rejects.toThrow("a Peer can spawn nothing");
+    setting("limits.weights", { sude: 2 });
+    setting("limits.max_workers_per_orchestrator", 3);
+    await expect(worker("sude-over")).rejects.toThrow("cos holds 2 worker slots, this spawn needs 2");
+  });
+  it("applies the tighter lead cap and uses the lead project", async () => {
+    const id = project();
+    db.prepare("INSERT INTO agent(name,role,kind,project_id,started_ms) VALUES ('example-lead','lead','ni',?,1)").run(id);
+    setting("roles.lead.max_peers", 1);
+    const leadCtx = { ...ctx, caller: "example-lead" };
+    await runWorker(leadCtx, ["sude-child", "sude", repo]);
+    expect(agent("sude-child")).toMatchObject({ project_id: id, spawner_id: agent("example-lead")?.id });
+    await expect(runWorker(leadCtx, ["sude-over", "sude", repo])).rejects.toThrow("roles.lead.max_peers");
+    setting("limits.max_workers_per_orchestrator", 0);
+    await expect(runWorker(leadCtx, ["sude-over", "sude", repo])).rejects.toThrow("limits.max_workers_per_orchestrator");
+  });
+  it("warns on one topology signal, blocks on two, and records a valid solo override", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const plans = path.join(ws.root, "docs/plans/active");
+    fs.mkdirSync(plans, { recursive: true });
+    fs.writeFileSync(path.join(plans, "example.md"), "phases_left: 2");
+    await worker("sude-one");
+    expect(log).toHaveBeenCalledWith("warning: project 'example' is growing: 2 phases left in the active plan");
+    await worker("sude-two");
+    await expect(worker("sude-three")).rejects.toThrow("project 'example' needs a Lead");
+    await expect(worker("sude-three", "--solo", "tiny")).rejects.toThrow("at least 10 characters");
+    await worker("sude-three", "--solo", "isolated experiment");
+    const memory = path.join(ws.root, "memory");
+    expect(fs.readFileSync(path.join(memory, fs.readdirSync(memory)[0]!), "utf8")).toContain("- [example] solo override: isolated experiment");
+  });
+  it("requires consecutive memory days and bypasses the gate when a lead is open", async () => {
+    const pid = project();
+    const plans = path.join(ws.root, "docs/plans/active"), memory = path.join(ws.root, "memory");
+    fs.mkdirSync(plans, { recursive: true });
+    fs.mkdirSync(memory);
+    fs.writeFileSync(path.join(plans, "example.md"), "phases_left: 2");
+    for (const date of ["2026-01-01", "2026-01-03"]) fs.writeFileSync(path.join(memory, date + ".md"), "- [example] note");
+    await worker("sude-one");
+    fs.writeFileSync(path.join(memory, "2026-01-02.md"), "- [example] note");
+    await expect(worker("sude-two")).rejects.toThrow("3 consecutive days");
+    db.prepare("INSERT INTO agent(name,role,kind,project_id,started_ms) VALUES ('example-lead','lead','ni',?,1)").run(pid);
+    await expect(worker("sude-two")).resolves.toMatchObject({ name: "sude-two" });
+  });
+  it("gives a second repo with the same basename a distinct project", async () => {
+    await worker("sude-one");
+    const other = path.join(ws.root, "other", "example");
+    fs.mkdirSync(path.dirname(other));
+    git("clone", "-q", repo, other);
+    await runWorker(ctx, ["sude-two", "sude", other]);
+    expect(db.prepare("SELECT slug FROM project ORDER BY id").all().map((row) => row.slug)).toEqual(["example", "example-2"]);
+  });
+  it("uses herdr's renumbered pane and fails if the move did not place it", async () => {
+    const moved = herdr.seedPane("workers");
+    vi.spyOn(ctx.deps, "arrangePane").mockImplementationOnce(async (_h, _db, _farm, pane) =>
+      ({ moved: [[pane, moved]], unplaced: [] }))
+      .mockImplementationOnce(async (_h, _db, _farm, pane) => ({ moved: [], unplaced: [pane] }));
+    await expect(worker("sude-one")).resolves.toMatchObject({ pane: moved });
+    expect(agent("sude-one")?.pane_id).toBe(moved);
+    await expect(worker("sude-two")).rejects.toThrow("the move changed nothing");
+    expect(agent("sude-two")).toBeUndefined();
+  });
+  it("refuses the builder's model and ignores bases without a known builder", () => {
+    db.prepare("INSERT INTO agent(name,role,kind,started_ms) VALUES ('b1','peer','ni',1)").run();
+    for (const base of [undefined, "main", "quaqua/nobody", "quaqua/b1"]) checkReviewModel(ctx, base, "sude");
+    expect(refusals(db)).toEqual([]);
+    expect(() => checkReviewModel(ctx, "quaqua/b1", "suhuynh")).toThrow("'ni' and 'suhuynh'");
+    expect(refusals(db)).toHaveLength(1);
+  });
+});
+
+describe("worker spawn caller", () => {
+  const env = () => ({ runsDir: ctx.runsDir });
+  const args = (name: string) => [name, "sude", repo];
+
+  it.each([null, "cos"])("refuses an unmapped process even with claim %s", async (claim) => {
+    await expect(workerSpawnAs(env(), ctx.deps, herdr, process.pid, ctx.anchor, claim, args("sude-one")))
+      .rejects.toThrow("caller not identified");
+    expect(agent("sude-one")).toBeUndefined();
+    expect(fs.existsSync(path.join(ws.root, ".wt", "sude-one"))).toBe(false);
+  });
+
+  it("records the pane's owner and rejects a conflicting QQ_AGENT claim", async () => {
+    const cos = herdr.seedPane("cos", undefined, [["grid_role", "cos"]]);
+    herdr.setPanePids(cos, process.pid);
+    await expect(workerSpawnAs(env(), ctx.deps, herdr, process.pid, ctx.anchor, "example-lead", args("sude-one")))
+      .rejects.toThrow("QQ_AGENT claims 'example-lead' but this pane runs 'cos'");
+    expect(agent("sude-one")).toBeUndefined();
+    await workerSpawnWith(env(), ctx.deps, herdr, process.pid, ctx.anchor, args("sude-one"));
+    expect(agent("sude-one")?.spawner_id).toBeNull();
+    const lead = await runLead(ctx, ["example"]);
+    herdr.setPanePids(cos, 0);
+    herdr.setPanePids(lead.pane, process.pid);
+    await expect(workerSpawnAs(env(), ctx.deps, herdr, process.pid, lead.pane, "other", args("sude-two")))
+      .rejects.toThrow("QQ_AGENT claims 'other' but this pane runs 'example-lead'");
+    await workerSpawnAs(env(), ctx.deps, herdr, process.pid, lead.pane, "example-lead", args("sude-two"));
+    expect(agent("sude-two")?.spawner_id).toBe(agent("example-lead")?.id);
+  });
+});
+
+describe("lead spawn", () => {
+  it("registers integration branch, tags pane and sends kickoff after the brief", async () => {
+    const id = project();
+    const result = await runLead(ctx, ["example", "--task", "kickoff"]);
+    expect(result).toMatchObject({ kind: "ni", integBranch: "quaqua/example-integ", kickoffSent: true });
+    expect(agent("example-lead")).toMatchObject({ project_id: id, role: "lead", pane_id: result.pane });
+    expect(git("rev-parse", result.integBranch)).toBe(git("rev-parse", "HEAD"));
+    expect(herdr.prompts()).toEqual([["example-lead", expect.stringContaining("You are the Lead")], ["example-lead", "kickoff"]]);
+    await expect(runLead(ctx, ["example"])).rejects.toThrow("already exists");
+  });
+  it("validates arguments and prints the next step if no kickoff is given", async () => {
+    await expect(runLead(ctx, [])).rejects.toThrow("usage: lead spawn");
+    await expect(runLead(ctx, ["Bad"])).rejects.toThrow("must be ascii");
+    await expect(runLead(ctx, ["missing"])).rejects.toThrow("unknown project");
+    project();
+    await expect(runLead(ctx, ["example"])).resolves.toMatchObject({
+      kickoffSent: false, next: 'NEXT: herdr agent prompt example-lead "<kickoff>"',
+    });
+  });
+  it("prompts nothing until ready", async () => {
+    project();
+    herdr.setReply(Verb.Wait, Reply.err("agent_not_ready"));
+    await expect(runLead(ctx, ["example", "--task", "kickoff"])).rejects.toThrow("was spawned but not ready");
+    expect(herdr.prompts()).toEqual([]);
+  });
+});
+
+describe("shared spawn path", () => {
+  it("refuses a shared pane before asking herdr to start", async () => {
+    const pane = herdr.seedPane("workers"), start = vi.spyOn(herdr, "agentStart");
+    await spawnWith(db, herdr, ctx.deps, spec("ni-one", pane), 1, ready);
+    await expect(spawnWith(db, herdr, ctx.deps, spec("ni-two", pane), 1, ready)).rejects.toMatchObject({ kind: "pane_busy" });
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+  it("accepts a trust dialog, waiting for a nonblank, dialog-free pane", async () => {
+    const pane = herdr.seedPane("workers");
+    const getDriver = ctx.deps.resolve;
+    ctx.deps.resolve = (h) => ({ ...getDriver(h)!, trustsFolderDialog: true });
+    herdr.setBlockNextStart(true);
+    vi.spyOn(herdr, "agentWait").mockResolvedValueOnce(Reply.ok(""));
+    vi.spyOn(herdr, "paneRead").mockResolvedValueOnce(Reply.ok("trust this folder")).mockResolvedValueOnce(Reply.ok(""))
+      .mockResolvedValueOnce(Reply.ok("trust this folder")).mockResolvedValueOnce(Reply.ok("Claude ready"));
+    const result = await spawnWith(db, herdr, ctx.deps, spec("ni-one", pane), 1, ready);
+    expect(herdr.keys()).toEqual([["ni-one", ["down", "enter"]]]);
+    expect(liveHarness(db, result.agentId)?.name).toBe(result.harness);
+  });
+  it("never records an unready or refused start", async () => {
+    const pane = herdr.seedPane("workers");
+    herdr.setReply(Verb.Start, Reply.err("agent_not_ready"));
+    await expect(spawnWith(db, herdr, ctx.deps, spec("ni-one", pane), 1, ready)).rejects.toThrow("agent_not_ready");
+    herdr.setReply(Verb.Start, Reply.err("agent_name_clash"));
+    await expect(spawnWith(db, herdr, ctx.deps, spec("ni-one", pane), 1, ready)).rejects.toThrow("agent_name_clash");
+    expect(agent("ni-one")).toBeUndefined();
+  });
+  it("roots lookup in the worktree or project repo, and does not wire it for a lead", async () => {
+    const id = project(), lookup = vi.spyOn(ctx.deps, "codeLookupArgs").mockReturnValue(["--lookup"]);
+    const start = vi.spyOn(herdr, "agentStart");
+    const add = (name: string, role: "peer" | "lead", root?: string) => spawnWith(db, herdr, ctx.deps,
+      { ...spec(name, herdr.seedPane("workers")), role, projectId: id }, 1, ready, root);
+    await add("ni-one", "peer", "/worktree");
+    await add("ni-two", "peer");
+    await add("example-lead", "lead");
+    expect(lookup.mock.calls.map((args) => args.slice(1))).toEqual([
+      ["/worktree", path.join(ctx.runsDir, "lookup", "ni-one")],
+      [repo, path.join(ctx.runsDir, "lookup", "ni-two")],
+    ]);
+    expect(start.mock.calls[0]?.[4]).toContain("--lookup");
+    expect(start.mock.calls[2]?.[4]).not.toContain("--lookup");
+  });
+  it("journals lookup misses separately without failing start", async () => {
+    const lookup = vi.spyOn(ctx.deps, "codeLookupArgs").mockImplementation(() => { throw new Error("setup failed"); });
+    const pane = herdr.seedPane("workers");
+    await spawnWith(db, herdr, ctx.deps, spec("ni-one", pane), 1, ready, repo);
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(db.prepare("SELECT workflow_id, kind FROM events").all()).toEqual([
+      { workflow_id: "lookup:ni-one", kind: "code_lookup_skipped" },
+    ]);
+  });
+});
