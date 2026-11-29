@@ -557,9 +557,20 @@ export class Daemon implements DaemonHost, VerbRegistry {
     const peer = await this.authenticatePeer(conn);
     if (peer.kind === "error") {
       if (!conn.destroyed) {
-        conn.end(`${JSON.stringify(errResponse(peer.err))}\n`, () => {
-          conn.destroy();
+        // Drain incoming bytes without buffering so the peer can finish writing
+        // and read the refusal response without EPIPE, while bounding socket lifetime.
+        conn.on("data", () => {});
+        conn.resume();
+        const timer = setTimeout(() => {
+          if (!conn.destroyed) conn.destroy();
+        }, 500);
+        timer.unref();
+        conn.once("end", () => {
+          clearTimeout(timer);
+          if (!conn.destroyed) conn.destroy();
         });
+        conn.once("close", () => clearTimeout(timer));
+        conn.end(`${JSON.stringify(errResponse(peer.err))}\n`);
       }
       return;
     }
