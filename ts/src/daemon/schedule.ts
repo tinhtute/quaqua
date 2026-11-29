@@ -175,8 +175,10 @@ export async function runDue(
   db: DatabaseSync,
   jobs: ScheduleJobs,
   nowMs: number,
+  signal?: AbortSignal,
 ): Promise<ScheduleRan> {
   const ran: ScheduleRan = { proposals: [], jobs: [], errors: [] };
+  if (signal?.aborted) return ran;
 
   const pullRes = await pullDue(db, jobs.sources, nowMs, jobs.fileOnce ?? defaultFileOnce);
   ran.proposals.push(...pullRes.filed);
@@ -184,7 +186,7 @@ export async function runDue(
     ran.errors.push(pullRes.error);
   }
 
-  if (claimJob(db, SCORE_JOB, nowMs)) {
+  if (!signal?.aborted && claimJob(db, SCORE_JOB, nowMs)) {
     if (jobs.scorer) {
       ran.jobs.push(SCORE_JOB);
       if (jobs.scoreNewRuns) {
@@ -199,7 +201,7 @@ export async function runDue(
     }
   }
 
-  if (claimJob(db, SENSORS_JOB, nowMs)) {
+  if (!signal?.aborted && claimJob(db, SENSORS_JOB, nowMs)) {
     ran.jobs.push(SENSORS_JOB);
     if (jobs.runSensors) {
       try {
@@ -216,18 +218,18 @@ export async function runDue(
 
 export type ScheduleJobsFactory = (runsDir: string, db: DatabaseSync) => ScheduleJobs;
 
-function defaultJobs(runsDir: string, db: DatabaseSync): ScheduleJobs {
+function defaultJobs(runsDir: string, db: DatabaseSync, signal?: AbortSignal): ScheduleJobs {
   const root = path.dirname(runsDir);
   return {
     sources: shippedSources(root),
     scorer: configuredScorer(db),
     scoreNewRuns: (db, scorer, nowMs) =>
-      scoreNewRuns(db, loadOrDefault(rubricsPath(runsDir)), new ExecScorer(scorer.program), new TemplateAgent(), nowMs),
+      scoreNewRuns(db, loadOrDefault(rubricsPath(runsDir)), new ExecScorer(scorer.program), new TemplateAgent(), nowMs, signal),
     runSensors: (db, nowMs) =>
       runSensors(db, {
         root, auditor: { dryRun: true, runsDir, out: path.join(root, "reports", `audit-sensors-${dateHour(new Date(nowMs))}.md`) },
         staticChecks: defaultStaticChecks(root), archRules: defaultArchRules(),
-      }, nowMs),
+      }, nowMs, signal),
   };
 }
 
@@ -236,6 +238,7 @@ export async function tickAt(
   runsDir: string,
   nowMs: number,
   jobsFactory?: ScheduleJobsFactory,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   let db: DatabaseSync | undefined;
   try {
@@ -245,8 +248,8 @@ export async function tickAt(
     }
     const jobs: ScheduleJobs = jobsFactory
       ? jobsFactory(runsDir, db)
-      : defaultJobs(runsDir, db);
-    const ran = await runDue(db, jobs, nowMs);
+      : defaultJobs(runsDir, db, signal);
+    const ran = await runDue(db, jobs, nowMs, signal);
     return ran.errors;
   } catch (err) {
     return [err instanceof Error ? err.message : String(err)];
@@ -294,7 +297,7 @@ export function spawnScheduleRunner(
   let finished = false;
   const done = (async () => {
     while (!signal.aborted) {
-      const errors = await tickAt(runsDir, Date.now(), jobsFactory);
+      const errors = await tickAt(runsDir, Date.now(), jobsFactory, signal);
       for (const e of errors) {
         console.error(`quaqua daemon: schedule: ${e}`);
       }

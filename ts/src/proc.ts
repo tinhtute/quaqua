@@ -19,6 +19,7 @@ export interface OutputWithinOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   input?: string | Uint8Array;
+  signal?: AbortSignal;
 }
 
 /**
@@ -32,6 +33,8 @@ export function outputWithin(
   options: OutputWithinOptions = {},
 ): Promise<ProcOutput> {
   return new Promise((resolve, reject) => {
+    const signal = options.signal;
+    signal?.throwIfAborted();
     const spawnOpts: SpawnOptions = {
       cwd: options.cwd,
       env: options.env,
@@ -43,16 +46,27 @@ export function outputWithin(
     const stderrChunks: Buffer[] = [];
     let settled = false;
 
-    const timer = setTimeout(() => {
+    const killAndReject = (err: unknown) => {
       if (settled) return;
       settled = true;
+      cleanup();
       try {
         child.kill("SIGKILL");
       } catch {
         // ignore if already exited
       }
-      reject(new ProcTimeoutError(limitMs));
-    }, limitMs);
+      child.stdin?.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      reject(err);
+    };
+    const abort = () => killAndReject(signal?.reason);
+    const timer = setTimeout(() => killAndReject(new ProcTimeoutError(limitMs)), limitMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
 
     child.stdout?.on("data", (chunk: Buffer) => {
       stdoutChunks.push(chunk);
@@ -66,14 +80,14 @@ export function outputWithin(
     child.on("error", (err) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       reject(err);
     });
 
     child.on("close", (code, signal) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       resolve({
         code,
         signal,

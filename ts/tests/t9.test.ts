@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -44,7 +44,7 @@ describe("T9 retention loops and local tools", () => {
   let ws: TestWorkspace;
   let db: ReturnType<typeof openDb>;
   beforeEach(() => { ws = new TestWorkspace("t9"); db = openDb(ws.dbPath()); });
-  afterEach(() => { db.close(); ws.cleanup(); });
+  afterEach(() => { if (db.isOpen) db.close(); ws.cleanup(); });
 
   it("derives risk and files approved work once", () => {
     db.exec("INSERT INTO project (id,slug,created_ms) VALUES (1,'repo',0)");
@@ -147,6 +147,35 @@ describe("T9 retention loops and local tools", () => {
     db.prepare("UPDATE schedule SET cursor_ms = 0, next_due_ms = 20 WHERE name = ?").run(SCORE_JOB);
     expect(await tickAt(ws.runsDir(), 22)).toEqual([]);
     expect(db.prepare("SELECT value FROM score ORDER BY run_id").all()).toEqual([{ value: 0 }, { value: 2 }]);
+  });
+
+  it("cancels an active scorer on daemon shutdown without skipping unscored runs", async () => {
+    endedRuns(db);
+    const scorer = path.join(ws.root, "scorer");
+    writeFileSync(scorer, '#!/bin/sh\nprintf "started\\n" >> "$(dirname "$0")/scorer-started"\nexec sleep 2\n', { mode: 0o700 });
+    db.prepare("INSERT INTO setting VALUES (?, ?)").run("limits.supervisor_scorer", JSON.stringify(scorer));
+    db.prepare("UPDATE schedule SET cursor_ms = 0, next_due_ms = 0 WHERE name = ?").run(SCORE_JOB);
+    const daemon = Daemon.new(ws.runsDir());
+    const watcher = new AbortController();
+    let done: Promise<void> | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        watch(ws.root, { signal: watcher.signal }, (_event, name) => { if (name === "scorer-started") resolve(); });
+        done = daemon.serve();
+        done.catch(reject);
+      });
+    } finally {
+      watcher.abort();
+      daemon.requestShutdown();
+      await done;
+    }
+    expect(readFileSync(path.join(ws.root, "scorer-started"), "utf8")).toBe("started\n");
+    expect(db.prepare("SELECT cursor_ms FROM schedule WHERE name = ?").get(SCORE_JOB)?.cursor_ms).toBe(0);
+    expect(db.prepare("SELECT * FROM score").all()).toEqual([]);
+    writeFileSync(scorer, '#!/bin/sh\ncat >/dev/null\nprintf \'{"score":2}\'\n', { mode: 0o700 });
+    db.prepare("UPDATE schedule SET next_due_ms = 0 WHERE name = ?").run(SCORE_JOB);
+    expect(await tickAt(ws.runsDir(), Date.now())).toEqual([]);
+    expect(db.prepare("SELECT DISTINCT run_id FROM score ORDER BY run_id").all()).toEqual([{ run_id: 1 }, { run_id: 2 }]);
   });
 
   it("writes a clean deterministic audit and applies stable finding acknowledgments", async () => {

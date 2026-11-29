@@ -17,7 +17,7 @@ export interface RunView {
   toolCalls: [string, boolean | null][];
 }
 export interface Verdict { value: number; quote?: string | null }
-export interface Scorer { score(rubric: Rubric, run: RunView): Verdict | Promise<Verdict> }
+export interface Scorer { score(rubric: Rubric, run: RunView, signal?: AbortSignal): Verdict | Promise<Verdict> }
 export const SCORE_JOB = "supervisor.score";
 export const SCORER_LIMIT_MS = 600_000;
 const why = (err: unknown) => err instanceof Error ? err.message : String(err);
@@ -39,10 +39,12 @@ export function scoringPrompt(rubric: Rubric, run: RunView): string {
 
 export class ExecScorer implements Scorer {
   constructor(readonly program: string) {}
-  score(rubric: Rubric, run: RunView): Promise<Verdict> { return this.scoreWithin(rubric, run, SCORER_LIMIT_MS); }
-  async scoreWithin(rubric: Rubric, run: RunView, limitMs: number): Promise<Verdict> {
+  score(rubric: Rubric, run: RunView, signal?: AbortSignal): Promise<Verdict> {
+    return this.scoreWithin(rubric, run, SCORER_LIMIT_MS, signal);
+  }
+  async scoreWithin(rubric: Rubric, run: RunView, limitMs: number, signal?: AbortSignal): Promise<Verdict> {
     let result: Awaited<ReturnType<typeof outputWithin>>;
-    try { result = await outputWithin(this.program, [], limitMs, { input: scoringPrompt(rubric, run) }); }
+    try { result = await outputWithin(this.program, [], limitMs, { input: scoringPrompt(rubric, run), signal }); }
     catch (err) {
       if (err instanceof ProcTimeoutError) throw new Error(`${this.program} timed out after ${limitMs / 1_000}s and was killed`);
       throw new Error(`cannot run ${this.program}: ${why(err)}`);
@@ -79,7 +81,7 @@ export function loadRun(db: DatabaseSync, runId: number): RunView {
 }
 
 async function scoreEndedBetween(db: DatabaseSync, rubrics: readonly Rubric[], scorer: Scorer, agent: AgentRunner, nowMs: number,
-  after: number | bigint, through: number | bigint): Promise<ScoreReport> {
+  after: number | bigint, through: number | bigint, signal?: AbortSignal): Promise<ScoreReport> {
   const report = newScoreReport();
   const ids = db.prepare("SELECT id FROM run WHERE ended_ms > ? AND ended_ms <= ? ORDER BY id")
     .all(after, through).map(r => Number(r.id));
@@ -87,12 +89,18 @@ async function scoreEndedBetween(db: DatabaseSync, rubrics: readonly Rubric[], s
   for (const runId of ids) {
     let run: RunView | undefined;
     for (const rubric of rubrics) {
+      if (signal?.aborted) return report;
       if (exists.get(runId, rubric.id)) continue;
       run ??= loadRun(db, runId);
       const prefix = `run ${runId} '${rubric.id}'`;
       let verdict: Verdict;
-      try { verdict = await scorer.score(rubric, run); }
-      catch (err) { report.errors.push(`${prefix}: ${why(err)}`); continue; }
+      try { verdict = await scorer.score(rubric, run, signal); }
+      catch (err) {
+        if (signal?.aborted) return report;
+        report.errors.push(`${prefix}: ${why(err)}`);
+        continue;
+      }
+      if (signal?.aborted) return report;
       if (!Number.isInteger(verdict.value) || verdict.value < 0 || verdict.value > 2) {
         report.errors.push(`${prefix}: score ${verdict.value} is outside 0..2`);
         continue;
@@ -106,6 +114,7 @@ async function scoreEndedBetween(db: DatabaseSync, rubrics: readonly Rubric[], s
           checkAnswer(answer);
         } catch (err) { report.errors.push(`${prefix}: agent: ${why(err)}`); continue; }
       }
+      if (signal?.aborted) return report;
       const projectId = run.projectId;
       const saved = transaction(db, () => {
         if (exists.get(runId, rubric.id)) return null;
@@ -129,7 +138,9 @@ export function scoreRuns(db: DatabaseSync, rubrics: readonly Rubric[], scorer: 
   return scoreEndedBetween(db, rubrics, scorer, agent, nowMs, -(2n ** 63n), 2n ** 63n - 1n);
 }
 
-export async function scoreNewRuns(db: DatabaseSync, rubrics: readonly Rubric[], scorer: Scorer, agent: AgentRunner, nowMs: number): Promise<ScoreReport> {
+export async function scoreNewRuns(db: DatabaseSync, rubrics: readonly Rubric[], scorer: Scorer, agent: AgentRunner, nowMs: number,
+  signal?: AbortSignal): Promise<ScoreReport> {
+  if (signal?.aborted) return newScoreReport();
   const row = db.prepare("SELECT cursor_ms FROM schedule WHERE name = ?").get(SCORE_JOB);
   if (!row) throw new Error(`missing schedule '${SCORE_JOB}'`);
   if (row.cursor_ms == null) {
@@ -141,8 +152,10 @@ export async function scoreNewRuns(db: DatabaseSync, rubrics: readonly Rubric[],
   const newest = db.prepare("SELECT MAX(ended_ms) AS newest FROM run WHERE ended_ms > ?").get(cursor)?.newest;
   if (newest == null) return newScoreReport();
   const through = Number(newest);
-  const result = await scoreEndedBetween(db, rubrics, scorer, agent, nowMs, cursor, through);
-  db.prepare("UPDATE schedule SET cursor_ms = ? WHERE name = ? AND cursor_ms < ?").run(through, SCORE_JOB, through);
+  const result = await scoreEndedBetween(db, rubrics, scorer, agent, nowMs, cursor, through, signal);
+  if (!signal?.aborted) {
+    db.prepare("UPDATE schedule SET cursor_ms = ? WHERE name = ? AND cursor_ms < ?").run(through, SCORE_JOB, through);
+  }
   return result;
 }
 
@@ -189,15 +202,19 @@ async function auditorFindings(s: Sensors): Promise<Observed[]> {
   } catch (err) { return [{ sensor, observation: "auditor failed", evidence: why(err) }]; }
 }
 
-async function staticFindings(s: Sensors): Promise<Observed[]> {
+async function staticFindings(s: Sensors, signal?: AbortSignal): Promise<Observed[]> {
   const out: Observed[] = [];
   for (const c of s.staticChecks) {
+    if (signal?.aborted) break;
     let text: string;
     try {
-      const result = await outputWithin(c.program, c.args, 600_000, { cwd: c.cwd });
+      const result = await outputWithin(c.program, c.args, 600_000, { cwd: c.cwd, signal });
       if (result.code === 0) continue;
       text = result.stdout.toString("utf8") + result.stderr.toString("utf8");
-    } catch (err) { text = `cannot run ${c.program}: ${why(err)}`; }
+    } catch (err) {
+      if (signal?.aborted) break;
+      text = `cannot run ${c.program}: ${why(err)}`;
+    }
     out.push({ sensor: "static-analysis check", observation: `static check '${c.name}' failed`, evidence: lines(text).slice(-20).join("\n") });
   }
   return out;
@@ -238,19 +255,22 @@ function fileObserved(db: DatabaseSync, o: Observed, nowMs: number): number | nu
 
 export interface Outer2Report { trace: string[]; sensorProposals: number[]; scoring: ScoreReport }
 
-async function outer2(db: DatabaseSync, sensors: Sensors, nowMs: number, score?: () => Promise<ScoreReport>): Promise<Outer2Report> {
+async function outer2(db: DatabaseSync, sensors: Sensors, nowMs: number, score?: () => Promise<ScoreReport>,
+  signal?: AbortSignal): Promise<Outer2Report> {
   const result: Outer2Report = { trace: [], sensorProposals: [], scoring: newScoreReport() };
   for (const [kind, name] of order(LOOPS[2])) {
+    if (signal?.aborted) break;
     if (kind === "inferential" && !score) continue;
     let found: Observed[] = [];
     switch (name) {
       case "auditor": found = await auditorFindings(sensors); break;
-      case "static-analysis check": found = await staticFindings(sensors); break;
+      case "static-analysis check": found = await staticFindings(sensors, signal); break;
       case "architecture check": found = architectureFindings(sensors); break;
       case "repeated-rule counter": found = repeatedFindings(db); break;
       case "conversation scoring": if (score) result.scoring = await score(); break;
       default: if (kind === "computational") throw new Error(`no sensor named '${name}'`);
     }
+    if (signal?.aborted) break;
     result.trace.push(`${kind}:${name}`);
     for (const observation of found) {
       const id = fileObserved(db, observation, nowMs);
@@ -264,6 +284,6 @@ export function runOuter2(db: DatabaseSync, sensors: Sensors, rubrics: readonly 
   return outer2(db, sensors, nowMs, () => scoreRuns(db, rubrics, scorer, agent, nowMs));
 }
 
-export function runSensors(db: DatabaseSync, sensors: Sensors, nowMs: number): Promise<Outer2Report> {
-  return outer2(db, sensors, nowMs);
+export function runSensors(db: DatabaseSync, sensors: Sensors, nowMs: number, signal?: AbortSignal): Promise<Outer2Report> {
+  return outer2(db, sensors, nowMs, undefined, signal);
 }
