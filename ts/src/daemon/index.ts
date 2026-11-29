@@ -264,17 +264,23 @@ export class Daemon implements DaemonHost, VerbRegistry {
           throw new RpcError("not_found", `workflow '${id}' not found`);
         }
         const snap = ctx.store.journal().loadLatestSnapshot(id);
+        const running = ctx.supervisor.isRunning(id);
         return {
           ...workflowRowToJson(row),
-          live: ctx.supervisor.isRunning(id),
+          loop: running,
+          live: running,
           snapshot: snap ? (JSON.parse(snap.state_json) as JsonValue) : null,
         };
       }
       return {
-        workflows: ctx.store.workflows().map((w) => ({
-          ...workflowRowToJson(w),
-          live: ctx.supervisor.isRunning(w.id),
-        })),
+        workflows: ctx.store.workflows().map((w) => {
+          const running = ctx.supervisor.isRunning(w.id);
+          return {
+            ...workflowRowToJson(w),
+            loop: running,
+            live: running,
+          };
+        }),
       };
     };
 
@@ -411,6 +417,11 @@ export class Daemon implements DaemonHost, VerbRegistry {
         }
       }
 
+      // Abort cleanly if shutdown arrived during recovery before binding the socket.
+      if (shutdownRequested) {
+        return;
+      }
+
       // Remove stale socket file before binding (lock is already held).
       try {
         fs.unlinkSync(this._socket);
@@ -448,6 +459,11 @@ export class Daemon implements DaemonHost, VerbRegistry {
     } finally {
       this._shutdownFn = null;
       abort.abort();
+      if (server && server.listening) {
+        await new Promise<void>((resolve) => {
+          server!.close(() => resolve());
+        });
+      }
       await Promise.allSettled(watches.map((w) => w.done));
       await supervisor.shutdown();
       try {
