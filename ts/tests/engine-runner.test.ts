@@ -170,6 +170,24 @@ test("multiple approval cycles replay without pausing twice when snapshots are d
   ]);
 });
 
+test("an omitted approval reason is null on both live delivery and replay", async () => {
+  const journal = new InMemoryJournal();
+  const seen: unknown[] = [];
+  const workflow: Workflow<null, never> = {
+    step(_state, _ctx, event) {
+      if (event?.kind === "ApprovalResolved") seen.push(event.reason);
+      return { kind: "Continue" };
+    },
+  };
+  journal.appendSnapshot("reason", new SnapshotRecord(0, "null"));
+  const drive = (events: Parameters<typeof resume>[5]) =>
+    runUntilBlocked(workflow, "reason", undefined, journal, noActivities, new VirtualClock(), noSnapshots, events);
+  await drive([{ kind: "ApprovalResolved", approved: true }]);
+  expect(seen).toEqual([null]);
+  await drive([]);
+  expect(seen).toEqual([null, null]);
+});
+
 test("contending appends rebase forward without hiding a skipped event behind a snapshot", async () => {
   class CompetingJournal extends InMemoryJournal {
     override appendEvent(workflowId: string, event: EventRecord): number {

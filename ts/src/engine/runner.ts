@@ -396,9 +396,12 @@ export async function runUntilBlocked<State, Output>(
         case "ChildCompleted": append("child_completed", fields, false); break;
         case "ChildFailed": append("child_failed", fields, false); break;
         case "Signal": append("signal", fields, false); break;
-        case "ApprovalResolved":
-          append("approval_resolved", { approved: event.approved, reason: event.reason ?? null }, false);
-          break;
+        case "ApprovalResolved": {
+          const approval = { approved: event.approved, reason: event.reason ?? null };
+          append("approval_resolved", approval, false);
+          queue.push({ kind, ...approval });
+          continue;
+        }
       }
       queue.push(event);
     }
