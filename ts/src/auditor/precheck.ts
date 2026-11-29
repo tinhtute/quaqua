@@ -195,9 +195,10 @@ export function runDeterministicPrechecksAt(root: string, today: readonly [numbe
   const ruleText = ruleFiles.map(f => read(f) ?? "");
   for (const file of [...ruleFiles, memRules].sort()) {
     lines(read(file) ?? "").forEach((line, i) => {
-      const tag = /\[expires:([^\r\n]*)\]\s*$/.exec(line);
-      if (!tag) return;
-      const day = parseDate(tag[1]!.trim());
+      const trimmed = line.trimEnd();
+      const start = trimmed.lastIndexOf("[expires:");
+      if (start < 0 || !trimmed.endsWith("]")) return;
+      const day = parseDate(trimmed.slice(start + "[expires:".length, -1).trim());
       const finding = day === undefined ? "malformed expiry" : day < todayDays ? "expired rule" : null;
       if (finding) flags.push(`- ${finding}: ${path.relative(root, file)}:${i + 1}: ${line}`);
     });

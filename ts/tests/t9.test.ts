@@ -204,6 +204,20 @@ describe("T9 retention loops and local tools", () => {
     expect(report).not.toContain("handoff cites 'runs/pipeline-port.md' that does not exist");
   });
 
+  it("reads only the final expiry tag on each rule line", () => {
+    const rules = path.join(ws.root, "rules");
+    mkdirSync(rules, { recursive: true });
+    writeFileSync(path.join(rules, "expiry.md"), [
+      "Future rule mentions [expires: example] [expires: 2027-01-01]",
+      "Past rule mentions [expires: example] [expires: 2026-01-01]",
+      "Malformed rule mentions [expires: example] [expires: 2026-99-01]",
+    ].join("\n"));
+    expect(runDeterministicPrechecksAt(ws.root, [2026, 11, 29], Date.now() / 1000)).toEqual([
+      "- expired rule: rules/expiry.md:2: Past rule mentions [expires: example] [expires: 2026-01-01]",
+      "- malformed expiry: rules/expiry.md:3: Malformed rule mentions [expires: example] [expires: 2026-99-01]",
+    ]);
+  });
+
   it("loads shipped playbooks and keeps skill and code access scoped to roles", () => {
     const principles = path.join(testTemplates, "principles");
     const books = loadPlaybooks(path.join(testTemplates, "playbooks"), principles);
