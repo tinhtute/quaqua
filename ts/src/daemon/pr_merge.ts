@@ -1,4 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { openDb } from "../db/index.js";
+import { DB_FILE } from "../db/path.js";
 import { outputWithin, ProcTimeoutError, type ProcOutput } from "../proc.js";
 import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../rpc/index.js";
 import { identified, isCos } from "./caller.js";
@@ -100,29 +104,66 @@ export interface PrMergeDeps {
   recordRefusal(db: DatabaseSync, who: string, verb: string, target: string, why: string): void;
 }
 
-function readGrantAndTier(
-  db: DatabaseSync,
+function parseTierWord(raw: unknown): Tier | null {
+  return raw === "low" || raw === "medium" || raw === "high" ? raw : null;
+}
+
+export function readGrantFull(runsDir: string, repoDir: string): boolean {
+  const dbPath = path.join(runsDir, DB_FILE);
+  if (!fs.existsSync(dbPath)) return false;
+  let db: DatabaseSync | undefined;
+  try {
+    db = openDb(dbPath);
+    const key = defaultRepoKey(repoDir);
+    return db.prepare("SELECT 1 FROM grant_full WHERE repo = ?").get(key) !== undefined;
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
+}
+
+export function applyGrantFromDb(
+  runsDir: string,
   repoDir: string,
-): { hasGrant: boolean; repoTier: Tier } {
-  const key = defaultRepoKey(repoDir);
-  const grant = db.prepare("SELECT 1 FROM grant_full WHERE repo = ?").get(key);
-  const tierRow = db.prepare("SELECT tier FROM repo_tier WHERE repo = ?").get(key) as
-    | { tier: string }
-    | undefined;
-  const repoTier: Tier =
-    tierRow?.tier === "low" || tierRow?.tier === "medium" || tierRow?.tier === "high"
-      ? tierRow.tier
-      : "high";
-  return { hasGrant: grant !== undefined, repoTier };
+  cos: boolean,
+  base: Tier,
+): Tier {
+  return cos && readGrantFull(runsDir, repoDir) ? "low" : base;
+}
+
+export function effectiveContextTierFromDb(
+  runsDir: string,
+  repoDir: string,
+  cos: boolean,
+): Tier {
+  const dbPath = path.join(runsDir, DB_FILE);
+  if (!fs.existsSync(dbPath)) return "high";
+  let db: DatabaseSync | undefined;
+  try {
+    db = openDb(dbPath);
+    const key = defaultRepoKey(repoDir);
+    const repoRow = db.prepare("SELECT tier FROM repo_tier WHERE repo = ?").get(key) as
+      | { tier: string }
+      | undefined;
+    const laneRow = db.prepare("SELECT tier FROM plan_lane WHERE lane = ?").get(key) as
+      | { tier: string }
+      | undefined;
+    const repoTier = parseTierWord(repoRow?.tier) ?? "high";
+    const laneTier = parseTierWord(laneRow?.tier) ?? "high";
+    const base = maxTier(repoTier, laneTier);
+    const hasGrant = db.prepare("SELECT 1 FROM grant_full WHERE repo = ?").get(key) !== undefined;
+    return cos && hasGrant ? "low" : base;
+  } catch {
+    return "high";
+  } finally {
+    db?.close();
+  }
 }
 
 export const DEFAULT_PR_MERGE_DEPS: PrMergeDeps = {
-  effectiveContextTier(_runsDir, _repoDir, _cos): Tier {
-    return "high";
-  },
-  applyGrant(_runsDir, _repoDir, _cos, base): Tier {
-    return base;
-  },
+  effectiveContextTier: effectiveContextTierFromDb,
+  applyGrant: applyGrantFromDb,
   allowMergeRequest(cos, tier, base): boolean {
     return cos && tier !== "high" && base !== "high";
   },
@@ -314,19 +355,10 @@ export function registerPrMergeVerb(
       limitMs = hook.limitMs;
       const hookBase = maxTier(hook.repo, hook.lane);
       base = deps.applyGrant(ctx.runsDir, rev.repo, true, hookBase);
-      if (deps === DEFAULT_PR_MERGE_DEPS) {
-        const { hasGrant } = ctx.store.withConn((db) => readGrantAndTier(db, rev.repo));
-        base = hasGrant && hookBase !== "high" ? "low" : hookBase;
-      }
     } else {
       program = "gh";
       limitMs = GH_LIMIT_MS;
-      if (deps === DEFAULT_PR_MERGE_DEPS) {
-        const { hasGrant, repoTier } = ctx.store.withConn((db) => readGrantAndTier(db, rev.repo));
-        base = hasGrant && repoTier !== "high" ? "low" : repoTier;
-      } else {
-        base = deps.effectiveContextTier(ctx.runsDir, rev.repo, true);
-      }
+      base = deps.effectiveContextTier(ctx.runsDir, rev.repo, true);
     }
 
     if (base === "high") {

@@ -13,6 +13,7 @@ import {
 } from "../rpc/index.js";
 import { identified, isCos } from "./caller.js";
 import type { Tier } from "./grant.js";
+import { effectiveContextTierFromDb } from "./pr_merge.js";
 import type { FullDaemonCtx, VerbRegistry } from "./types.js";
 
 export const PUSH_COS_VERB = "push.cos";
@@ -95,9 +96,7 @@ export const DEFAULT_PUSH_DOOR_DEPS: PushDoorDeps = {
   sameBranch(a, b) {
     return a.toLowerCase() === b.toLowerCase();
   },
-  effectiveContextTier() {
-    return "medium";
-  },
+  effectiveContextTier: effectiveContextTierFromDb,
   allowPushNonMain(cos, tier) {
     return cos && tier !== "high";
   },
