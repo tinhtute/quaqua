@@ -3,6 +3,11 @@ Description=Snapshot ~/quaqua — workspace tree plus a consistent SQLite copy
 
 [Service]
 Type=oneshot
+# The unit runs the script inside the workspace it backs up, so a workspace that lives
+# elsewhere needs its own unit with this ExecStart pointing at it — a %h-relative path
+# cannot know where QUAQUA_HOME points. QUAQUA_HOME, QUAQUA_BACKUP_DIR and the KEEP_*
+# counts can be set for this unit in the optional file below.
+EnvironmentFile=-%h/.config/quaqua/backup.env
 ExecStart=%h/quaqua/scripts/backup/backup.sh
 Nice=10
 IOSchedulingClass=idle

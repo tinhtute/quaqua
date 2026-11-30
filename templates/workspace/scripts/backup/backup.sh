@@ -10,11 +10,14 @@
 #
 # The database snapshotted is runs/qq.db, the file the engine opens. runs/quaqua.db
 # is the pre-rename file: the engine only reads it for import, so a snapshot of it
-# is a snapshot of a dead database once qq.db exists. Both names live here once.
+# is a snapshot of a dead database once qq.db exists. Both names live here once. A
+# stale one is archived whole, once, under $DEST/legacy/ — see step 1b.
 #
 # Re-running is safe: the snapshot is built in .partial.<stamp>.<pid> and renamed
 # into place only once every part and the MANIFEST exist, so a crash at any point
-# leaves either a complete snapshot or a directory the next run sweeps away.
+# leaves either a complete snapshot or a directory the next run sweeps away. A
+# same-minute rerun moves the existing snapshot aside and deletes it only after the
+# new one is in place, so a failed rename never leaves that minute with nothing.
 set -uo pipefail
 
 WS=${QUAQUA_HOME:-$HOME/quaqua}
@@ -72,13 +75,22 @@ case $DB_OLD in
   *) log "database $DB_SOURCE -> $DB_MEMBER (no legacy $OLD_DB_REL)" ;;
 esac
 
-stamp=$(date +%Y%m%d-%H%M)
+stamp=${QUAQUA_BACKUP_STAMP:-$(date +%Y%m%d-%H%M)}
+# The stamp becomes a path component and a SQL-adjacent name, so an injected one is
+# validated rather than trusted. It exists so the test can pin a minute instead of
+# racing the clock.
+case $stamp in
+  [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9]) ;;
+  *) die "bad stamp '$stamp' (want YYYYMMDD-HHMM)" ;;
+esac
 final=$DEST/$stamp
 partial=$DEST/.partial.$stamp.$$
-trap 'rm -rf -- "${partial:?}"' EXIT
+replaced=   # set when a same-minute rerun moves the existing snapshot aside
+trap 'rm -rf -- "${partial:?}" ${replaced:+"$replaced"}' EXIT
 
-# A killed run leaves a .partial.* behind; it is recognisable by name and by age.
-find "$DEST" -maxdepth 1 -type d -name '.partial.*' -mmin +60 -exec rm -rf {} + 2>/dev/null
+# A killed run leaves a .partial.* (or a half-replaced .replaced.*) behind; both are
+# recognisable by name and by age.
+find "$DEST" -maxdepth 1 -type d \( -name '.partial.*' -o -name '.replaced.*' \) -mmin +60 -exec rm -rf {} + 2>/dev/null
 
 mkdir -p "$partial" || die "cannot create $partial"
 
@@ -92,9 +104,12 @@ live_tables=$(sqlite3 -readonly "$DB" \
 
 rawdb=$partial/$DB_BASE
 rm -f -- "$rawdb"   # VACUUM INTO refuses an existing target
+# A single quote in the path would end the SQL string literal early, so it is doubled
+# in the literal while the shell keeps the real path.
+rawdb_sql=${rawdb//\'/\'\'}
 # The source is opened read-only: VACUUM INTO only reads it, and a read-only
 # connection cannot checkpoint, so the backup never writes to the live database.
-sqlite3 -readonly -cmd ".timeout 30000" "$DB" "VACUUM INTO '$rawdb'" \
+sqlite3 -readonly -cmd ".timeout 30000" "$DB" "VACUUM INTO '$rawdb_sql'" \
   || die "VACUUM INTO failed"
 
 chk=$(sqlite3 -readonly "file:$rawdb?mode=ro" "pragma integrity_check;" 2>&1 | head -1)
@@ -107,6 +122,36 @@ snap_tables=$(sqlite3 -readonly "file:$rawdb?mode=ro" \
   || die "snapshot has $snap_tables tables, live DB has $live_tables"
 zstd -3 -T0 -q "$rawdb" -o "$partial/$DB_MEMBER" || die "zstd on the DB copy failed"
 rm -f -- "$rawdb"
+
+# 1b. A stale legacy database is history the engine imports from, and the tar excludes
+#     it, so it is archived whole, once, into $DEST/legacy/: a write-once member that
+#     retention never prunes and no later snapshot has to carry again. Snapshotted with
+#     VACUUM INTO like the live file, so a legacy file with its own -wal is read
+#     consistently instead of copied raw.
+legacy_member=-
+legacy_state=absent
+if [ "$DB_OLD" = stale-ignored ]; then
+  legacy_member=legacy/$OLD_DB_NAME.zst
+  if [ -f "$DEST/$legacy_member" ]; then
+    legacy_state=already-held
+  else
+    legacy_raw=$partial/$OLD_DB_NAME
+    legacy_raw_sql=${legacy_raw//\'/\'\'}
+    rm -f -- "$legacy_raw" "$partial/$OLD_DB_NAME.zst"
+    if sqlite3 -readonly -cmd ".timeout 30000" "$WS/$OLD_DB_REL" "VACUUM INTO '$legacy_raw_sql'" \
+      && [ "$(sqlite3 -readonly "file:$legacy_raw?mode=ro" 'pragma integrity_check;' 2>&1 | head -1)" = ok ] \
+      && zstd -3 -T0 -q "$legacy_raw" -o "$partial/$OLD_DB_NAME.zst" \
+      && mkdir -p "$DEST/legacy" && chmod 700 "$DEST/legacy" 2>/dev/null \
+      && mv -- "$partial/$OLD_DB_NAME.zst" "$DEST/$legacy_member"; then
+      legacy_state=archived
+      log "archived the legacy $OLD_DB_REL once to $DEST/$legacy_member"
+    else
+      legacy_state=failed
+      log "WARN: could not archive the legacy $OLD_DB_REL to $DEST/$legacy_member; no snapshot holds that history"
+    fi
+    rm -f -- "$legacy_raw" "$partial/$OLD_DB_NAME.zst"
+  fi
+fi
 
 # 2. Tree. tar exits 1 when a file changes while it is read, which is normal on a
 #    live workspace; 2 is a real failure. PIPESTATUS[0] is tar's status, not zstd's.
@@ -145,6 +190,8 @@ tops=$(find "$WS" -mindepth 1 -maxdepth 1 | wc -l)
   echo "db_source=$DB_SOURCE"
   echo "db_old=$DB_OLD"
   echo "db_member=$DB_MEMBER"
+  echo "db_legacy=$legacy_state"
+  echo "db_legacy_member=$legacy_member"
   echo "db_pages=$pages"
   echo "db_tables=$snap_tables"
   echo "db_integrity=ok"
@@ -153,10 +200,21 @@ tops=$(find "$WS" -mindepth 1 -maxdepth 1 | wc -l)
 ( cd "$partial" && sha256sum workspace.tar.zst "$DB_MEMBER" >>MANIFEST ) \
   || die "cannot checksum the snapshot"
 
-# 4. Publish atomically.
-[ -e "$final" ] && rm -rf -- "$final"   # same-minute rerun replaces its own snapshot
-mv -- "$partial" "$final" || die "cannot publish $final"
+# 4. Publish atomically. A same-minute rerun replaces its own snapshot, but the old one
+#    is moved aside rather than deleted: if the rename of the new one fails (ENOSPC,
+#    EXDEV), the minute still holds the snapshot it had, and the old one is only
+#    deleted once the new one is in place.
+replaced=
+if [ -e "$final" ]; then
+  replaced=$DEST/.replaced.$stamp.$$
+  mv -- "$final" "$replaced" || die "cannot move the previous $final aside"
+fi
+if ! mv -- "$partial" "$final"; then
+  [ -n "$replaced" ] && mv -- "$replaced" "$final" 2>/dev/null
+  die "cannot publish $final"
+fi
 trap - EXIT
+[ -n "$replaced" ] && rm -rf -- "$replaced"
 log "snapshot $final $(du -sk "$final" | cut -f1) KiB"
 
 # 5. One weekly keep per ISO week, taken from the first complete daily of that week,
