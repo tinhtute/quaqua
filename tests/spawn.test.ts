@@ -104,6 +104,17 @@ describe("worker spawn", () => {
     expect(agent("sude-one")).toMatchObject({ role: "peer", pane_id: first.pane, kind: "sude" });
     expect(db.prepare("SELECT count(*) AS n FROM agent").get()?.n).toBe(1);
   });
+  it("passes limits.pi_confirm_guard_allow to installHook, defaulting to all", async () => {
+    const hook = vi.spyOn(ctx.deps, "installHook").mockImplementation(() => {});
+    await worker("sude-a");
+    expect(hook.mock.calls.at(-1)?.[3]).toBe("all");
+    setting("limits.pi_confirm_guard_allow", "git push,rm -rf");
+    await worker("sude-b");
+    expect(hook.mock.calls.at(-1)?.[3]).toBe("git push,rm -rf");
+    setting("limits.pi_confirm_guard_allow", "");
+    await worker("sude-c");
+    expect(hook.mock.calls.at(-1)?.[3]).toBe("");
+  });
   it("refuses a peer caller and enforces the weighted cap", async () => {
     await worker("sude-owner");
     await expect(runWorker({ ...ctx, caller: "sude-owner" }, ["sude-child", "sude", repo]))

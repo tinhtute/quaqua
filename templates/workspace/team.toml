@@ -5,6 +5,7 @@ schema_version = 2
 depth = 2
 max_workers_per_orchestrator = 8
 weights = { default = 1, pipeline = 2 }
+pi_confirm_guard_allow = "all"
 
 [timers]
 budget_default = "45m"

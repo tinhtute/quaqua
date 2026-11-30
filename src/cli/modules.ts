@@ -131,12 +131,12 @@ export function createSpawnCommandDeps(): SpawnCommandDeps {
       const args = lookupArgs(resolved, launch);
       return args.length > 0 ? args : undefined;
     },
-    installHook(harnessName: string, worktree: string, workspace: string): void {
+    installHook(harnessName: string, worktree: string, workspace: string, confirmGuardAllow: string): void {
       const driver = drivers.get(harnessName);
       if (!driver) return;
       // The gate lives in the workspace, not the worktree: a worker may be spawned
       // on a repository that has no `scripts/hooks` directory at all.
-      driver.installHook(worktree, gateScript(workspace));
+      driver.installHook(worktree, gateScript(workspace), confirmGuardAllow);
     },
     checkReviewPair,
     farmId(runsDir: string): string | null {

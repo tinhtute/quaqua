@@ -103,3 +103,24 @@ it("only gives Claude code lookup flags, and only counts assistant usage for Pi"
   writeFileSync(session, lines.map((line) => JSON.stringify(line)).join("\n"));
   expect(pi.usage(session)).toMatchObject({ input: 4, costUsd: null });
 });
+
+it("pi hook sets PI_CONFIRM_GUARD_ALLOW from config, safely, and only for Pi", () => {
+  const dir = scratch();
+  execFileSync("git", ["init", "-q", dir]);
+  const pi = new Pi();
+  const read = (allow?: string) => readFileSync(pi.installHook(dir, "/g", allow).path, "utf8");
+  const line = (v: string) => `if (process.env.PI_CONFIRM_GUARD_ALLOW === undefined) process.env.PI_CONFIRM_GUARD_ALLOW = ${JSON.stringify(v)};`;
+  expect(read("all")).toContain(line("all"));
+  const tricky = 'git push,a"b\\c`${x}`\n';
+  expect(read(tricky)).toContain(line(tricky));
+  expect(read("")).not.toContain("PI_CONFIRM_GUARD_ALLOW");
+  expect(read()).not.toContain("PI_CONFIRM_GUARD_ALLOW");
+  const code = read("git push").split("\n").find((l) => l.startsWith("if (process.env"))!;
+  const run = (env: Record<string, string>) => spawnSync("bun", ["-e", code + ";console.log(process.env.PI_CONFIRM_GUARD_ALLOW)"], { env: { PATH: process.env.PATH ?? "", ...env }, encoding: "utf8" }).stdout.trim();
+  expect(run({})).toBe("git push");
+  expect(run({ PI_CONFIRM_GUARD_ALLOW: "rm" })).toBe("rm");
+  const claude = new Claude();
+  const a = readFileSync(claude.installHook(dir, "/g").path, "utf8");
+  expect(readFileSync(claude.installHook(dir, "/g", "all").path, "utf8")).toBe(a);
+  expect(a).not.toContain("PI_CONFIRM_GUARD_ALLOW");
+});
