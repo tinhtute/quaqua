@@ -8,6 +8,7 @@ import type { HerdrClient } from "../herdr/index.js";
 import { cleanup as journalCleanup, today } from "../memory/journal.js";
 import { RpcError, type JsonValue } from "../rpc/index.js";
 import type { CleanupRunDeps, GridCleanupDeps, GridPane, GridPaneOps, GridScope } from "./deps.js";
+import { LOOKUP_DIR, lookupBase, lookupHome, removeLookupHome, sweepLookupHomes } from "./lookup.js";
 import { liveHarness } from "./spawn.js";
 
 export class OpsError extends Error {
@@ -98,6 +99,24 @@ function dirtyPaths(tree: string): string[] {
   const status = git(tree, ["status", "--porcelain", "--untracked-files=all"]);
   return status ? status.split(/\r?\n/).map((line) => line.length >= 3 ? line.slice(3) : line) : [];
 }
+/**
+ * Remove the cleaned worker's code-lookup home. Returns a reason when it could not be removed,
+ * so the caller can refuse to report a cleanup that left the home behind.
+ */
+function dropLookupHome(db: DatabaseSync, name: string): string | undefined {
+  const base = lookupBase(db);
+  if (base === undefined) return undefined;
+  try {
+    removeLookupHome(base, name);
+    return undefined;
+  } catch (err) {
+    return `lookup home ${lookupHome(base, name) ?? path.join(base, LOOKUP_DIR, name)}: ${message(err)}`;
+  }
+}
+/** Reclaim homes of workers that are no longer open; never one that is open. */
+function reclaimLookupHomes(db: DatabaseSync, nowMs: number): void {
+  for (const err of sweepLookupHomes(db, nowMs).errors) console.error(`lookup sweep: ${err}`);
+}
 function endAgent(db: DatabaseSync, name: string, nowMs: number): void {
   db.prepare("UPDATE agent SET ended_ms = ? WHERE name = ? AND ended_ms IS NULL").run(nowMs, name);
 }
@@ -131,8 +150,10 @@ async function worker(db: DatabaseSync, panes: GridPaneOps, live: HerdrClient | 
   }
   if (repoOk) git(repo, ["worktree", "prune"]);
   removeSidecars(target.runsDir, name);
+  const strayHome = dropLookupHome(db, name);
   const remains = await paneRemains(panes, release);
   if (fs.existsSync(worktree)) remains.push(`worktree ${worktree}`);
+  if (strayHome !== undefined) remains.push(strayHome);
   if (remains.length) throw remainsError(remains);
   if (spend != null) await deps!.closeRun(db, spend, "cleaned_up", nowMs);
   endAgent(db, name, nowMs);
@@ -232,7 +253,9 @@ export function cleanupOrphanLive(db: DatabaseSync, panes: GridPaneOps, live: He
     const release = await releasePane(db, panes, live, scope, name, false);
     if (!release.closed && !release.unverified) throw noAgent(name);
     removeSidecars(runs, name);
+    const strayHome = dropLookupHome(db, name);
     const remains = await paneRemains(panes, release);
+    if (strayHome !== undefined) remains.push(strayHome);
     if (remains.length) throw remainsError(remains);
     if (spend != null) await deps.closeRun(db, spend, "cleaned_up", nowMs);
     endAgent(db, name, nowMs);
@@ -245,11 +268,13 @@ export async function workerCleanupVerb(db: DatabaseSync, panes: GridPaneOps, he
     const repo = repoOf(db, name);
     if (repo === undefined) {
       await cleanupOrphanLive(db, panes, herdr, scope, runs, name, nowMs, deps);
+      reclaimLookupHomes(db, nowMs);
       return { cleaned: name, journal: null, raw: null, journal_skipped: "no project repo" };
     }
     await cleanupWorkerLive(db, panes, herdr, scope, {
       repo, name, runsDir: runs, allowDirty, worktree: worktreeOf(repo, name),
     }, nowMs, deps);
+    reclaimLookupHomes(db, nowMs);
     let sha;
     try { sha = git(repo, ["rev-parse", "--short", `quaqua/${name}`]); } catch { sha = "-"; }
     const result = journalCleanup(runs, repo, name, sha, today());
