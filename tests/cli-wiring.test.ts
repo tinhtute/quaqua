@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import { assemble, MODULES } from "../src/cli/modules.js";
+import { EXIT_UNREACHABLE, EXIT_USAGE } from "../src/cli/index.js";
 import { Daemon } from "../src/daemon/index.js";
 import { openDb } from "../src/core/db/index.js";
 import { FakeHerdr } from "../src/orchestration/herdr/fake.js";
@@ -11,6 +12,7 @@ import {
   BUN_INTEG_CHECK_CMD,
   BUN_SUBDIR_INTEG_CHECK_CMD,
   INTEG_CHECK_CMD,
+  mergeCmd,
   resolveCheck,
   TS_INTEG_CHECK_CMD,
   TS_SUBDIR_INTEG_CHECK_CMD,
@@ -61,6 +63,7 @@ describe("Wave 3 CLI wiring", () => {
       "lead",
       "mail",
       "memory",
+      "merge",
       "ping",
       "pipeline",
       "playbook",
@@ -80,6 +83,17 @@ describe("Wave 3 CLI wiring", () => {
       expect(usage).toContain(`  ${command}`);
     }
     expect(daemon.runsDir()).toBe(ws.runsDir());
+  });
+
+  it("registers merge as one JSON request forwarded to the verb", async () => {
+    const ws = freshWorkspace();
+    const env = { runsDir: ws.runsDir() };
+    await expect(mergeCmd(env, [])).rejects.toMatchObject({ code: EXIT_USAGE });
+    await expect(mergeCmd(env, ["{"])).rejects.toMatchObject({ code: EXIT_USAGE });
+    // No daemon behind this runsDir: the command must fail to reach it, not parse differently.
+    await expect(
+      mergeCmd(env, ['{"repo":"/nowhere","integ":"quaqua/x-integ","entries":[]}']),
+    ).rejects.toMatchObject({ code: EXIT_UNREACHABLE });
   });
 
   it("defaults merge.check to Bun or npm commands for TypeScript repos", async () => {

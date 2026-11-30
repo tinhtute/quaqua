@@ -1,10 +1,11 @@
-import path from "node:path";
+import fs from "node:fs";
 import type { DatabaseSync } from "../../core/db/sqlite.js";
 import { setTimeout } from "node:timers/promises";
 import { harness, resolveSpawn, type Harness } from "../../governance/config/index.js";
 import { JOURNAL_SCHEMA_SQL } from "../../core/engine/journal_sqlite.js";
 import type { HerdrClient, Reply } from "../herdr/index.js";
 import type { SpawnDeps, SpawnDriver } from "./deps.js";
+import { lookupBase, lookupHome } from "./lookup.js";
 
 export type Role = "lead" | "peer";
 export function parseRole(text: string): Role | undefined {
@@ -76,6 +77,20 @@ export async function acceptTrustDialog(herdr: HerdrClient, name: string, pane: 
   return "not_ready";
 }
 
+/**
+ * Mark a lookup home as in use for the rest of the spawn. A worker respawned under a name that
+ * still has a home keeps that directory, and rewriting `mcp.json` inside it does not bump the
+ * directory's mtime, so a concurrent sweep would read the home as abandoned and remove it
+ * between here and the agent row. Touching it puts the home inside LOOKUP_HOME_GRACE_MS, which
+ * covers the whole start: `herdr.agentStart` (60 s) plus the trust dialog.
+ */
+function holdLookupHome(home: string): void {
+  try {
+    const when = new Date();   // filesystem time is the real clock, whatever nowMs the caller was given
+    fs.utimesSync(home, when, when);
+  } catch { /* no home on disk (no language, or already gone): nothing to hold */ }
+}
+
 function lookupLaunchArgs(
   db: DatabaseSync, deps: SpawnDeps, driver: SpawnDriver, spec: SpawnSpec, nowMs: number, codeRoot?: string,
 ): readonly string[] {
@@ -98,14 +113,19 @@ function lookupLaunchArgs(
     } catch { /* best effort */ }
   }
   if (root == null) return skip("no worktree and no project repo to root the lookup");
-  const dbPath = db.prepare("PRAGMA database_list").all().find((row) => row.name === "main")?.file;
-  if (typeof dbPath !== "string" || !dbPath) return skip("no database path to place the lookup home beside");
+  const base = lookupBase(db);
+  if (base === undefined) return skip("no database path to place the lookup home beside");
+  const home = lookupHome(base, spec.name);
+  if (home === undefined) return skip(`'${spec.name}' cannot name a lookup home`);
+  let args: readonly string[] | undefined;
   try {
-    return deps.codeLookupArgs(driver, root, path.join(path.dirname(dbPath), "lookup", spec.name))
-      ?? skip(`no supported language among tracked files in ${root}`);
+    args = deps.codeLookupArgs(driver, root, home);
   } catch (err) {
     return skip(`lookup setup failed for ${root}: ${describe(err)}`);
   }
+  if (!args) return skip(`no supported language among tracked files in ${root}`);
+  holdLookupHome(home);
+  return args;
 }
 
 export async function spawnWith(

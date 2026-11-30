@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "bun:test";
 import {
@@ -22,7 +24,9 @@ import {
 } from "../src/governance/identity/index.js";
 import {
   ancestry,
+  getSocketFd,
   HerdrPeers,
+  OsPeerCredProvider,
   ownUid,
   StaticPeerCredProvider,
 } from "../src/governance/identity/peer.js";
@@ -91,6 +95,46 @@ describe("identity/peer", () => {
   it("StaticPeerCredProvider returns fixed credentials", () => {
     const prov = new StaticPeerCredProvider({ pid: 42, uid: 1000 });
     expect(prov.getPeerCred(7)).toEqual({ pid: 42, uid: 1000 });
+  });
+
+  it("reads a real socket peer through the kernel, naming the caller and not us", async () => {
+    if (process.platform !== "linux" && process.platform !== "darwin") return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qq-peercred-"));
+    const sock = path.join(dir, "peer.sock");
+    const provider = new OsPeerCredProvider();
+    let child: ReturnType<typeof Bun.spawn> | null = null;
+    try {
+      const cred = await new Promise<{ pid: number; uid: number; gid?: number }>((resolve, reject) => {
+        const server = net.createServer((conn) => {
+          try {
+            const fd = getSocketFd(conn);
+            if (fd === null) throw new Error("no socket file descriptor on the accepted connection");
+            resolve(provider.getPeerCred(fd));
+          } catch (err) {
+            reject(err);
+          } finally {
+            conn.destroy();
+            server.close();
+          }
+        });
+        server.once("error", reject);
+        server.listen(sock, () => {
+          // A separate process so the pid read is the peer's, never this one's.
+          child = Bun.spawn([
+            process.execPath,
+            "-e",
+            `require("net").connect(${JSON.stringify(sock)}).on("error", () => process.exit(1))`,
+          ]);
+        });
+      });
+      expect(child).not.toBeNull();
+      expect(cred.pid).toBe(child!.pid);
+      expect(cred.uid).toBe(ownUid());
+      if (process.platform === "linux") expect(cred.gid).toBe(process.getgid!());
+    } finally {
+      child?.kill();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("refuses foreign UID with foreign_uid", async () => {

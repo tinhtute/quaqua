@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { checkOrchestration, refuse, type Refusal } from "../../governance/authority/policy.js";
 import { protectedBranch } from "../../governance/authority/push.js";
-import type { Install } from "../../cli/index.js";
+import { CliError, EXIT_USAGE, rpcCall, type CliEnv, type Install } from "../../cli/index.js";
 import { setting } from "../../governance/config/store.js";
 import type { DaemonCtx, DaemonHost } from "../../core/contracts/index.js";
 import { internalError } from "../../daemon/types.js";
@@ -363,6 +363,26 @@ export function register(daemon: Pick<DaemonHost, "registerVerb">): void {
   daemon.registerVerb("merge", mergeVerb);
 }
 
-export const INSTALL: Install = (_registry, daemon) => {
+export const MERGE_HELP = "merge '<json>': merge branches into the integration branch, one at a time";
+
+/**
+ * `quaqua merge '<json>'`, the one command shape the Rust binary shipped: the
+ * argument is the verb's own request (`repo`, `integ`, `entries`), forwarded
+ * unchanged, so the CLI never re-states the verb's fields.
+ */
+export async function mergeCmd(env: CliEnv, args: readonly string[]): Promise<string> {
+  const raw = args[0];
+  if (raw === undefined) throw new CliError(EXIT_USAGE, "usage: merge '<json>'");
+  let request: JsonValue;
+  try {
+    request = JSON.parse(raw) as JsonValue;
+  } catch (err) {
+    throw new CliError(EXIT_USAGE, `bad json: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return JSON.stringify(await rpcCall(env, "merge", request), null, 2);
+}
+
+export const INSTALL: Install = (registry, daemon) => {
   if (daemon) register(daemon);
+  registry.register({ name: "merge", help: MERGE_HELP, run: mergeCmd });
 };

@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import type net from "node:net";
 import path from "node:path";
 import {
@@ -78,26 +79,122 @@ export type OsPeerCredReader = (fd: number) => PeerCred;
 let registeredOsReader: OsPeerCredReader | null = null;
 
 /**
- * Allows a native addon / FFI loader to register the platform `SO_PEERCRED` /
- * `LOCAL_PEERPID` + `getpeereid` reader at startup.
+ * Replaces the in-process reader below, for a native addon or a test seam.
+ * Passing `null` restores the built-in `bun:ffi` reader.
  */
 export function registerOsPeerCredReader(reader: OsPeerCredReader | null): void {
   registeredOsReader = reader;
 }
 
+/** `getsockopt(2)` levels and names that name the connected peer. */
+const SOL_SOCKET = 1;
+const SO_PEERCRED = 17;
+const SOL_LOCAL = 0;
+const LOCAL_PEERPID = 2;
+/** `struct ucred` on Linux: `pid_t pid`, `uid_t uid`, `gid_t gid`. */
+const UCRED_BYTES = 12;
+
+/** The subset of `bun:ffi` this file calls, loaded on demand. */
+type BunFfi = typeof import("bun:ffi");
+
+type CFunction = (...args: number[]) => number;
+interface Libc {
+  symbols: { getsockopt: CFunction; getpeereid?: CFunction };
+}
+
+let ffiCache: { mod: BunFfi | null } | null = null;
+let libcCache: Libc | null = null;
+
+function ffiModule(): BunFfi {
+  if (ffiCache === null) {
+    try {
+      // `require` keeps the module loadable under a runtime without `bun:ffi`:
+      // only reading a socket peer needs it, and that path says why it failed.
+      const req = createRequire(import.meta.url);
+      ffiCache = { mod: req("bun:ffi") as BunFfi };
+    } catch {
+      ffiCache = { mod: null };
+    }
+  }
+  if (ffiCache.mod === null) {
+    throw new Error("bun:ffi is unavailable, so the socket peer cannot be read from the kernel");
+  }
+  return ffiCache.mod;
+}
+
+function libc(): Libc {
+  if (libcCache !== null) return libcCache;
+  const { dlopen, FFIType } = ffiModule();
+  const sockopt = { args: [FFIType.i32, FFIType.i32, FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 };
+  if (process.platform === "linux") {
+    libcCache = dlopen("libc.so.6", { getsockopt: sockopt }) as unknown as Libc;
+  } else if (process.platform === "darwin") {
+    libcCache = dlopen("libSystem.B.dylib", {
+      getsockopt: sockopt,
+      getpeereid: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+    }) as unknown as Libc;
+  } else {
+    throw new Error(`no socket peer credential reader for platform '${process.platform}'`);
+  }
+  return libcCache;
+}
+
+/** One `getsockopt` call into a fresh `bytes`-sized out-parameter. */
+function sockopt(fd: number, level: number, name: number, bytes: number): ArrayBuffer {
+  const { ptr } = ffiModule();
+  const value = new ArrayBuffer(bytes);
+  const len = new DataView(new ArrayBuffer(4));
+  len.setUint32(0, bytes, true);
+  const rc = libc().symbols.getsockopt(fd, level, name, ptr(value), ptr(len.buffer));
+  if (rc !== 0 || len.getUint32(0, true) !== bytes) {
+    throw new Error(`getsockopt(${level}, ${name}) failed on fd ${fd}`);
+  }
+  return value;
+}
+
 /**
- * Production PeerCredProvider backed by the registered OS-level reader
- * (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` + `getpeereid` on macOS).
+ * The connected peer's `pid`, `uid` and `gid`, read from the kernel on `fd`:
+ * `SO_PEERCRED` on Linux, `LOCAL_PEERPID` plus `getpeereid` on macOS. Both
+ * describe the process on the other end, so a caller can neither claim another
+ * identity nor move after connecting.
+ */
+export function readOsPeerCred(fd: number): PeerCred & { gid: number } {
+  if (!Number.isInteger(fd) || fd < 0) throw new Error(`not a socket file descriptor: ${fd}`);
+  if (process.platform === "linux") {
+    const ucred = new DataView(sockopt(fd, SOL_SOCKET, SO_PEERCRED, UCRED_BYTES));
+    const pid = ucred.getInt32(0, true);
+    const uid = ucred.getUint32(4, true);
+    const gid = ucred.getUint32(8, true);
+    if (pid <= 0) throw new Error(`SO_PEERCRED named no peer pid on fd ${fd}`);
+    return { pid, uid, gid };
+  }
+  const pid = new DataView(sockopt(fd, SOL_LOCAL, LOCAL_PEERPID, 4)).getInt32(0, true);
+  const getpeereid = libc().symbols.getpeereid;
+  if (!getpeereid) throw new Error("libSystem exports no getpeereid");
+  const { ptr } = ffiModule();
+  const uidOut = new ArrayBuffer(4);
+  const gidOut = new ArrayBuffer(4);
+  if (getpeereid(fd, ptr(uidOut), ptr(gidOut)) !== 0) throw new Error(`getpeereid failed on fd ${fd}`);
+  if (pid <= 0) throw new Error(`LOCAL_PEERPID named no peer pid on fd ${fd}`);
+  return {
+    pid,
+    uid: new DataView(uidOut).getUint32(0, true),
+    gid: new DataView(gidOut).getUint32(0, true),
+  };
+}
+
+/**
+ * Production PeerCredProvider: the kernel's view of the peer over `fd`
+ * (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` + `getpeereid` on macOS), read
+ * in-process through `bun:ffi`. A reader registered with
+ * `registerOsPeerCredReader` takes its place.
  */
 export class OsPeerCredProvider implements PeerCredProvider {
   getPeerCred(fd: number): PeerCred {
     if (registeredOsReader) {
       return registeredOsReader(fd);
     }
-    throw new Error(
-      `socket peer credential reader not installed for fd ${fd} ` +
-        `(SO_PEERCRED / LOCAL_PEERPID requires a native helper on real Linux/macOS)`,
-    );
+    return readOsPeerCred(fd);
   }
 }
 

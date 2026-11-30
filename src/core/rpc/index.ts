@@ -164,27 +164,39 @@ export interface CallOptions {
 
 /**
  * Client side: one request line, one response line, then close.
+ *
+ * The socket is built unconnected and every handler is attached before
+ * `connect()` starts: when a caller connects to a runs dir with no daemon,
+ * bun 1.3.x reports the failed unix connect as an uncaught exception instead of
+ * an 'error' event if the listener arrives after the connect began, which left
+ * the returned promise pending forever. Every failure path now settles it, and
+ * one deadline bounds the connect and the response wait together.
  */
 export function call(socket: string, req: RpcRequest, options: CallOptions = {}): Promise<RpcResponse> {
   const timeoutMs = options.timeoutMs ?? 30_000;
   return new Promise((resolve, reject) => {
-    const client = net.createConnection(socket);
+    const client = new net.Socket();
     client.setEncoding("utf8");
     let buf = "";
     let settled = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
 
     const finish = (fn: () => void) => {
       if (settled) return;
       settled = true;
+      if (deadline !== undefined) clearTimeout(deadline);
       client.destroy();
       fn();
     };
 
-    client.setTimeout(timeoutMs, () => {
+    // Wall-clock bound on the whole call. Unref'd so a caller that gives up
+    // cannot be kept alive by this timer alone.
+    deadline = setTimeout(() => {
       const err = new Error("RPC call timed out") as NodeJS.ErrnoException;
       err.code = "ETIMEDOUT";
       finish(() => reject(err));
-    });
+    }, timeoutMs);
+    deadline.unref?.();
 
     client.on("connect", () => {
       client.write(serializeRequest(req));
@@ -228,5 +240,11 @@ export function call(socket: string, req: RpcRequest, options: CallOptions = {})
     client.on("error", (err) => {
       finish(() => reject(err));
     });
+
+    try {
+      client.connect(socket);
+    } catch (err) {
+      finish(() => reject(err));
+    }
   });
 }

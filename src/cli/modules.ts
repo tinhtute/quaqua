@@ -56,6 +56,7 @@ import type {
   SpawnCommandDeps,
   SpawnDriver,
 } from "../orchestration/task/deps.js";
+import { gateScript } from "../orchestration/task/gate_hook.js";
 import { settle as settleTask, unverifiedParents } from "../orchestration/task/graph.js";
 import {
   registerPipeline,
@@ -130,11 +131,12 @@ export function createSpawnCommandDeps(): SpawnCommandDeps {
       const args = lookupArgs(resolved, launch);
       return args.length > 0 ? args : undefined;
     },
-    installHook(harnessName: string, worktree: string): void {
+    installHook(harnessName: string, worktree: string, workspace: string): void {
       const driver = drivers.get(harnessName);
       if (!driver) return;
-      const gate = path.join(worktree, "scripts", "hooks", "herdr-gate.sh");
-      driver.installHook(worktree, gate);
+      // The gate lives in the workspace, not the worktree: a worker may be spawned
+      // on a repository that has no `scripts/hooks` directory at all.
+      driver.installHook(worktree, gateScript(workspace));
     },
     checkReviewPair,
     farmId(runsDir: string): string | null {

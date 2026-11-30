@@ -21,7 +21,12 @@ it("matches the managed manifest to the workspace assets", () => {
   }
   expect([...TABLE.keys()]).toEqual(walk(root).sort());
   for (const [file, mode] of TABLE) {
-    if (process.platform !== "win32") expect(statSync(join(root, file)).mode & 0o777).toBe(mode);
+    if (process.platform === "win32") continue;
+    const checkout = statSync(join(root, file)).mode & 0o777;
+    // Git records the owner executable bit alone, so the checkout's umask decides
+    // the rest; the mode init installs is asserted over a copied workspace below.
+    expect((checkout & 0o100) !== 0).toBe((mode & 0o100) !== 0);
+    expect(checkout & 0o600).toBe(0o600);
   }
 });
 
@@ -35,6 +40,9 @@ it("runs dry without writing, updates untouched files, stages local conflicts, a
   expect((await run(root, true, false))[1]).toBe(0);
   expect(readFileSync(join(root, "AGENTS.md"))).toEqual(workspaceAsset("AGENTS.md"));
   if (process.platform !== "win32") expect(statSync(join(root, "scripts/hooks/herdr-gate.sh")).mode & 0o111).toBe(0o111);
+  for (const [file, mode] of TABLE) {
+    if (process.platform !== "win32") expect(statSync(join(root, file)).mode & 0o777).toBe(mode);
+  }
   expect(await run(root, true, false)).toEqual(["workspace up to date", 0]);
 
   writeFileSync(join(root, "AGENTS.md"), "my own rules\n");

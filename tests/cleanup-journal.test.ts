@@ -11,6 +11,7 @@ import { FakeHerdr, type HerdrClient } from "../src/orchestration/herdr/index.js
 import { cleanup, today, watchdogCase } from "../src/governance/memory/journal.js";
 import { createRequest } from "../src/core/rpc/index.js";
 import { cleanupLead, cleanupWorker, register, stopWorker, workerCleanupVerb } from "../src/orchestration/task/cleanup.js";
+import { LOOKUP_HOME_GRACE_MS } from "../src/orchestration/task/lookup.js";
 import type { CleanupRunDeps, GridPane } from "../src/orchestration/task/deps.js";
 import { TestWorkspace } from "./testkit/index.js";
 
@@ -155,10 +156,146 @@ class Panes {
   }
 }
 const end = (db: DatabaseSync, name = NAME) => db.prepare("SELECT ended_ms FROM agent WHERE name = ?").get(name)?.ended_ms;
+const home = (name: string) => path.join(runs, "lookup", name);
+/** Plant a code-lookup home the way `prepareCodeLookup` does, optionally aged. */
+function plantHome(name: string, ageMs = 0): void {
+  fs.mkdirSync(home(name), { recursive: true });
+  fs.writeFileSync(path.join(home(name), "mcp.json"), "{}");
+  if (ageMs > 0) {
+    const when = new Date(Date.now() - ageMs);
+    fs.utimesSync(home(name), when, when);
+  }
+}
 function row(db: DatabaseSync, name: string, pane: string | null, project?: number, role = "peer") {
   db.prepare("INSERT INTO agent(name,role,pane_id,project_id,started_ms) VALUES (?,?,?,?,1)").run(name, role, pane, project ?? null);
 }
 const git = (repo: string, ...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+it("removes the cleaned worker's lookup home and never an open worker's", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart(NAME, "pi", pane, 1000);
+    row(db, NAME, pane);
+    row(db, "sude-open", herdr.seedPane("main"));
+    plantHome(NAME);
+    plantHome("sude-open", LOOKUP_HOME_GRACE_MS * 2);
+    await expect(workerCleanupVerb(db, new Panes(herdr), herdr, {}, runs, NAME, false, deps, 12))
+      .resolves.toEqual({ cleaned: NAME, journal: null, raw: null, journal_skipped: "no project repo" });
+    expect(fs.existsSync(home(NAME))).toBe(false);
+    expect(fs.existsSync(home("sude-open"))).toBe(true);
+  } finally { db.close(); }
+});
+
+it("sweeps aged homes of workers that are no longer open, but not a fresh one", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart(NAME, "pi", pane, 1000);
+    row(db, NAME, pane);
+    row(db, "sude-open", herdr.seedPane("main"));
+    plantHome("sude-gone", LOOKUP_HOME_GRACE_MS * 2);
+    plantHome("sude-open", LOOKUP_HOME_GRACE_MS * 2);
+    plantHome("sude-spawning");
+    await workerCleanupVerb(db, new Panes(herdr), herdr, {}, runs, NAME, false, deps);
+    expect(fs.existsSync(home("sude-gone"))).toBe(false);
+    expect(fs.existsSync(home("sude-open"))).toBe(true);
+    expect(fs.existsSync(home("sude-spawning"))).toBe(true);
+  } finally { db.close(); }
+});
+
+it("reclaims an aged home of a worker that is already ended, without that worker being cleaned", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart(NAME, "pi", pane, 1000);
+    row(db, NAME, pane);
+    row(db, "sude-before-fix", herdr.seedPane("main"));
+    db.prepare("UPDATE agent SET ended_ms = 5 WHERE name = 'sude-before-fix'").run();
+    plantHome("sude-before-fix", LOOKUP_HOME_GRACE_MS * 2);
+    await workerCleanupVerb(db, new Panes(herdr), herdr, {}, runs, NAME, false, deps);
+    expect(fs.existsSync(home("sude-before-fix"))).toBe(false);
+  } finally { db.close(); }
+});
+
+it("unlinks a symlinked lookup home instead of the tree it points at", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart(NAME, "pi", pane, 1000);
+    row(db, NAME, pane);
+    const target = path.join(ws.root, "shared-home");
+    fs.mkdirSync(path.join(runs, "lookup"), { recursive: true });
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, "data"), "keep");
+    fs.symlinkSync(target, home(NAME));
+    fs.symlinkSync(target, home("sude-gone"));
+    const when = new Date(Date.now() - LOOKUP_HOME_GRACE_MS * 2);
+    fs.lutimesSync(home("sude-gone"), when, when);
+    await workerCleanupVerb(db, new Panes(herdr), herdr, {}, runs, NAME, false, deps);
+    expect(fs.readFileSync(path.join(target, "data"), "utf8")).toBe("keep");
+    expect(fs.existsSync(home(NAME))).toBe(false);
+    expect(fs.existsSync(home("sude-gone"))).toBe(false);
+  } finally { db.close(); }
+});
+
+it("keeps the cleaned worker's lookup home while its pane may still be running", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart(NAME, "pi", pane, 1000);
+    row(db, NAME, pane);
+    plantHome(NAME);
+    const scoped = new Panes(herdr, [{ id: pane, owner: "other" }]);
+    await expect(workerCleanupVerb(db, scoped, herdr, { owner: "mine" }, runs, NAME, false, deps, 12))
+      .rejects.toThrow("out of scope");
+    expect(fs.existsSync(home(NAME))).toBe(true);
+    expect(end(db)).toBeNull();
+    // The same holds on the path that also has a project repo and a worktree to remove.
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base", "--allow-empty");
+    const project = Number(db.prepare("INSERT INTO project(slug,repo_path,created_ms) VALUES ('engine',?,1)").run(repo).lastInsertRowid);
+    db.prepare("UPDATE agent SET project_id = ? WHERE name = ?").run(project, NAME);
+    git(repo, "worktree", "add", "-b", `quaqua/${NAME}`, path.join(ws.root, ".wt", NAME));
+    await expect(workerCleanupVerb(db, scoped, herdr, { owner: "mine" }, runs, NAME, false, deps, 14))
+      .rejects.toThrow("out of scope");
+    expect(fs.existsSync(home(NAME))).toBe(true);
+    expect(end(db)).toBeNull();
+  } finally { db.close(); }
+});
+
+it("names the manual fix when the lookup home cannot be removed", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart(NAME, "pi", pane, 1000);
+    row(db, NAME, pane);
+    plantHome(NAME);
+    const locked = path.join(home(NAME), "data");
+    fs.mkdirSync(locked);
+    fs.writeFileSync(path.join(locked, "hold"), "x");
+    fs.chmodSync(locked, 0o555);
+    try {
+      await expect(workerCleanupVerb(db, new Panes(herdr), herdr, {}, runs, NAME, false, deps, 12))
+        .rejects.toThrow(/lookup home .*chmod -R u\+w/);
+      expect(end(db)).toBeNull();
+    } finally { fs.chmodSync(locked, 0o755); }
+  } finally { db.close(); }
+});
+
+it("never removes a path outside the lookup directory for a hostile worker name", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    const outside = path.join(runs, "escape");
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, "keep"), "keep");
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart("../escape", "pi", pane, 1000);
+    row(db, "../escape", pane);
+    await expect(workerCleanupVerb(db, new Panes(herdr), herdr, {}, runs, "../escape", false, deps, 12)).resolves.toBeDefined();
+    expect(fs.readdirSync(outside)).toEqual(["keep"]);
+  } finally { db.close(); }
+});
 
 it("stops an active worker without ending its row or sending keys to an idle worker", async () => {
   const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
