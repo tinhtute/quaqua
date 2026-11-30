@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "bun:test";
 import { CliError } from "../src/cli/index.js";
@@ -8,7 +8,8 @@ import { Service } from "../src/daemon/service.js";
 import { openDb } from "../src/core/db/index.js";
 import { farmOf } from "../src/governance/identity/index.js";
 import { TestWorkspace } from "./testkit/index.js";
-import { CliUp, agentInPaneJson, cosPane, up, upCmd, type UpHost } from "../src/orchestration/up/index.js";
+import { CliUp, CONFIRM_GUARD_KEY, agentInPaneJson, cosPane, up, upCmd, type UpHost } from "../src/orchestration/up/index.js";
+import { CONFIRM_GUARD_KEY as SPAWN_CONFIRM_GUARD_KEY } from "../src/orchestration/task/spawn_cmd.js";
 import { ServiceHost, ensureAnswers, waitBudget, type DaemonHost, type Ping } from "../src/orchestration/up/daemon.js";
 
 function hosts() {
@@ -30,6 +31,7 @@ function hosts() {
     createWorkspace: vi.fn<UpHost["createWorkspace"]>(() => ({ id: "w1" })),
     cosPane: vi.fn<UpHost["cosPane"]>(() => ({ pane: "p1", live: false })),
     agentInPane: vi.fn<UpHost["agentInPane"]>(() => null),
+    prepare: vi.fn<UpHost["prepare"]>(() => null),
     startAgent: vi.fn<UpHost["startAgent"]>(),
     focus: vi.fn<UpHost["focus"]>(),
     attach: vi.fn<UpHost["attach"]>(),
@@ -159,6 +161,106 @@ it("selects a tagged or matching recorded CoS pane ahead of fallback tab order, 
   expect(() => cosPane(lists(undefined, true), "w1")).toThrow("hosts a worker");
   expect(() => cosPane(lists(), "missing")).toThrow("has no pane");
   expect(agentInPaneJson(lists().agents, "p2")).toMatchObject({ name: null, status: "idle", session: "old" });
+});
+
+it("installs the harness hook before either start, and names what a failed start was missing", async () => {
+  const { host, daemon } = hosts();
+  host.prepare.mockReturnValue("/scratch/farm/.qq/pi-gate.ts");
+  expect(await up(host, daemon)).toBe("resumed");
+  expect(host.prepare).toHaveBeenCalledWith("claude");
+  expect(host.prepare.mock.invocationCallOrder[0]).toBeLessThan(host.startAgent.mock.invocationCallOrder[0]!);
+
+  const quiet = hosts();
+  quiet.host.prepare.mockReturnValue(null);
+  expect(await up(quiet.host, quiet.daemon)).toBe("resumed");
+  expect(quiet.host.startAgent).toHaveBeenCalledTimes(1);
+
+  const failed = hosts();
+  failed.host.prepare.mockReturnValue("/scratch/farm/.qq/pi-gate.ts");
+  failed.host.startAgent.mockRejectedValue(new Error("timed out waiting for agent startup"));
+  await expect(up(failed.host, failed.daemon)).rejects.toMatchObject({ code: 1,
+    message: expect.stringContaining("timed out waiting for agent startup (claude loads its gate from /scratch/farm/.qq/pi-gate.ts)") });
+
+  const missing = hosts();
+  missing.host.prepare.mockImplementation(() => {
+    throw new Error("/scratch/farm/scripts/hooks/herdr-gate.sh is missing: run `quaqua init`");
+  });
+  await expect(up(missing.host, missing.daemon)).rejects.toMatchObject({ code: 1,
+    message: expect.stringContaining("herdr-gate.sh is missing") });
+  expect(missing.host.startAgent).not.toHaveBeenCalled();
+});
+
+it("keeps an unopenable database unreachable instead of a bare start failure", async () => {
+  const { host, daemon } = hosts();
+  host.prepare.mockImplementation(() => { throw new CliError(69, "/home/x/runs/qq.db: unable to open database file"); });
+  await expect(up(host, daemon)).rejects.toMatchObject({ code: 69,
+    message: "/home/x/runs/qq.db: unable to open database file" });
+  expect(host.startAgent).not.toHaveBeenCalled();
+
+  const ws = new TestWorkspace("up-prepare-db");
+  try {
+    const gate = join(ws.root, "scripts", "hooks", "herdr-gate.sh");
+    mkdirSync(dirname(gate), { recursive: true });
+    writeFileSync(gate, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    mkdirSync(join(ws.runsDir(), "qq.db"), { recursive: true });
+    const cli = new CliUp(ws.runsDir());
+    cli.setRoot(ws.root);
+    let thrown: unknown;
+    try { cli.prepare("pi"); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(CliError);
+    expect(thrown).toMatchObject({ code: 69 });
+  } finally { ws.cleanup(); }
+});
+
+it("writes the pi gate extension at the workspace root with the configured allowance and leaves Claude alone", () => {
+  const ws = new TestWorkspace("up-prepare");
+  const db = openDb(ws.dbPath());
+  const allow = (value: unknown) => db.prepare(
+    "INSERT INTO setting(key,value_json) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json")
+    .run(CONFIRM_GUARD_KEY, JSON.stringify(value));
+  const extension = join(ws.root, ".qq", "pi-gate.ts");
+  try {
+    expect(CONFIRM_GUARD_KEY).toBe(SPAWN_CONFIRM_GUARD_KEY);
+    const gate = join(ws.root, "scripts", "hooks", "herdr-gate.sh");
+    mkdirSync(dirname(gate), { recursive: true });
+    writeFileSync(gate, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    const host = new CliUp(ws.runsDir());
+    host.setRoot(ws.root);
+    expect(host.prepare("pi")).toBe(extension);
+    expect(readFileSync(extension, "utf8")).toContain(`PI_CONFIRM_GUARD_ALLOW = "all";`);
+    expect(readFileSync(extension, "utf8")).toContain(JSON.stringify(gate));
+    allow("git push,rm -rf");
+    host.prepare("pi");
+    expect(readFileSync(extension, "utf8")).toContain(`PI_CONFIRM_GUARD_ALLOW = "git push,rm -rf";`);
+    allow("");
+    host.prepare("pi");
+    expect(readFileSync(extension, "utf8")).not.toContain("PI_CONFIRM_GUARD_ALLOW");
+    expect(host.prepare("claude")).toBeNull();
+    expect(existsSync(join(ws.root, ".claude", "settings.local.json"))).toBe(false);
+    rmSync(gate);
+    expect(() => host.prepare("pi")).toThrow(/herdr-gate\.sh is missing/);
+  } finally { db.close(); ws.cleanup(); }
+});
+
+it("reports the pane's own words when an agent start fails", async () => {
+  const ws = new TestWorkspace("up-start-fail");
+  try {
+    const bin = join(ws.root, "fake-herdr");
+    writeFileSync(bin, `#!/bin/sh
+[ "$1" = --session ] && shift 2
+case "$1 $2" in
+  "agent list") printf '{"result":{"agents":[]}}' ;;
+  "agent start") echo 'timed out waiting for agent startup' >&2; exit 3 ;;
+  "pane read") printf 'Error: cannot find extension .qq/pi-gate.ts\\n' ;;
+  *) printf '{"result":{}}' ;;
+esac
+`, { mode: 0o700 });
+    const host = new CliUp(ws.runsDir());
+    host.bin = bin;
+    host.setRoot(ws.root);
+    await expect(host.startAgent("cos", "pi", "p1", ["-e", ".qq/pi-gate.ts"], false))
+      .rejects.toThrow("timed out waiting for agent startup: Error: cannot find extension .qq/pi-gate.ts");
+  } finally { ws.cleanup(); }
 });
 
 it("reads launch and deadlines from config, preserving the missing keys error", () => {

@@ -30,5 +30,7 @@ export abstract class HarnessDriver {
   trustsFolderDialog(): boolean { return false; }
   stopSequences(): string[][] { return []; }
   installHook(_worktree: string, _gate: string, _confirmGuardAllow?: string): Hook | null { return null; }
+  /** True when `launchArgs` names the installed hook file, so a missing hook stops the harness at boot. */
+  launchNeedsHook(): boolean { return false; }
   usage(_sessionFile: string): Usage | null { return null; }
 }

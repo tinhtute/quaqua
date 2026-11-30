@@ -31,6 +31,7 @@ export class Pi extends HarnessDriver {
   launchArgs(model: string, effort?: string | null): string[] {
     return ["--model", model, ...(effort == null ? [] : ["--thinking", effort]), "-e", HOOK_REL];
   }
+  override launchNeedsHook(): boolean { return true; }
   override resumeArgs(session: string): string[] { return ["--session", session]; }
   override stopSequences(): string[][] { return [["esc"], ["ctrl+c"], ["esc", "esc"], ["ctrl+c", "ctrl+c"]]; }
   override installHook(worktree: string, gate: string, confirmGuardAllow = ""): Hook {
