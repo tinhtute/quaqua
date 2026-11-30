@@ -1,0 +1,6 @@
+{"type":"user","timestamp":"2026-11-21T10:00:00.000Z","message":{"role":"user","content":"fix the bug"}}
+{"type":"assistant","timestamp":"2026-11-21T10:00:01.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"looking"}],"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100}}}
+{"type":"assistant","timestamp":"2026-11-21T10:00:02.000Z","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":10,"output_tokens":5}}}
+{"type":"user","timestamp":"2026-11-21T10:00:03.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.rs","is_error":false}]}}
+{"type":"assistant","timestamp":"2026-11-21T10:00:04.000Z","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"input_tokens":20,"output_tokens":7}}}
+{"type":"assistant","half written

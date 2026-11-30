@@ -1,0 +1,105 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "bun:test";
+import { Claude, Generic, Pi, Registry, lookupArgs, start, stop } from "../src/driver/index.js";
+import { Reply } from "../src/herdr/index.js";
+
+const paths: string[] = [];
+function scratch(): string {
+  const path = mkdtempSync(join(tmpdir(), "qq-driver-"));
+  paths.push(path);
+  return path;
+}
+afterEach(() => { for (const path of paths.splice(0)) rmSync(path, { recursive: true, force: true }); });
+
+it("resolves native, late-declared generic, and legacy harnesses", () => {
+  const registry = Registry.fromConfig([
+    { name: "pi", driver: "generic", spec: null },
+    { name: "legacy", driver: "generic", spec: null },
+  ]);
+  expect(registry.names()).toEqual(["claude", "legacy", "pi"]);
+  expect(registry.get("pi")?.fence()).toBe("fenced");
+  expect(registry.get("legacy")?.herdrKind()).toBe("legacy");
+  const driver = registry.resolve({
+    name: "custom", driver: "generic",
+    spec: { herdr_kind: "agy", args: ["--model", "{model}", "--effort", "{effort}", "--opt={effort}"],
+      efforts: [], stop_keys: ["esc"], error_shape: "agy" },
+  })!;
+  expect(driver.fence()).toBe("unfenced");
+  expect(driver.errorShape()).toBe("agy");
+  expect(driver.launchArgs("x")).toEqual(["--model", "x"]);
+  expect(driver.launchArgs("x", "high")).toEqual(["--model", "x", "--effort", "high", "--opt=high"]);
+  expect(driver.resumeArgs("session")).toBeNull();
+});
+
+it("retries transport errors but never starts a fallback on a busy pane", async () => {
+  const agentStart = vi.fn().mockRejectedValueOnce(new Error("transport")).mockResolvedValue(Reply.err("pane_busy"));
+  await expect(start({ agentStart }, new Claude(), "worker", "p2", 100, "opus.4", "high"))
+    .rejects.toMatchObject({ kind: "pane_busy" });
+  expect(agentStart.mock.calls).toEqual(Array.from({ length: 2 }, () =>
+    ["worker", "claude", "p2", 100, ["--model", "claude-opus-4", "--effort", "high"]]));
+});
+
+it("tries Pi stop sequences in order and sends nothing when already idle", async () => {
+  const agentGet = vi.fn().mockResolvedValue(Reply.ok("{}"));
+  const agentSendKeys = vi.fn().mockRejectedValueOnce(new Error("send")).mockResolvedValue(Reply.ok("{}"));
+  const agentWait = vi.fn().mockResolvedValueOnce(Reply.err("timeout")).mockResolvedValue(Reply.ok("{}"));
+  const client = { agentGet, agentSendKeys, agentWait };
+  const pi = new Pi();
+  expect(pi.stopKeys()).toEqual(["esc"]);
+  expect(await stop(client, pi, "worker", 100)).toBe(true);
+  expect(agentSendKeys.mock.calls).toEqual([["worker", ["esc"]], ["worker", ["ctrl+c"]], ["worker", ["esc", "esc"]]]);
+  agentSendKeys.mockClear();
+  agentGet.mockResolvedValue(Reply.ok('{"result":{"agent":{"agent_status":"idle"}}}'));
+  expect(await stop(client, pi, "worker", 100)).toBe(true);
+  expect(agentSendKeys).not.toHaveBeenCalled();
+});
+
+it("installs idempotent ignored hooks and keeps Claude's existing settings", () => {
+  const dir = scratch();
+  execFileSync("git", ["init", "-q", dir]);
+  const claude = new Claude();
+  const pi = new Pi();
+  const gate = join(dir, "gate's script");
+  writeFileSync(gate, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  const { path } = claude.installHook(dir, gate);
+  const settings = JSON.parse(readFileSync(path, "utf8"));
+  const entry = settings.hooks.PreToolUse[0];
+  const unrelated = { matcher: "Other", hooks: [] };
+  writeFileSync(path, JSON.stringify({ hooks: { PreToolUse: [unrelated, entry, entry] }, keep: true }));
+  claude.installHook(dir, gate);
+  const bytes = readFileSync(path, "utf8");
+  expect(JSON.parse(bytes)).toEqual({ hooks: { PreToolUse: [unrelated, entry] }, keep: true });
+  claude.installHook(dir, gate);
+  expect(readFileSync(path, "utf8")).toBe(bytes);
+  expect(spawnSync("sh", ["-c", entry.hooks[0].command]).status).toBe(2);
+  writeFileSync(path, '{"hooks":null}');
+  expect(() => claude.installHook(dir, gate)).toThrow("hooks not an object");
+  expect(readFileSync(path, "utf8")).toBe('{"hooks":null}');
+  const extension = pi.installHook(dir, gate).path;
+  expect(readFileSync(extension, "utf8")).toContain("block: true");
+  pi.installHook(dir, gate);
+  const excluded = readFileSync(join(dir, ".git/info/exclude"), "utf8");
+  expect(excluded.match(/^\/\.claude\/settings\.local\.json$/gm)).toHaveLength(1);
+  expect(excluded.match(/^\/\.qq\/pi-gate\.ts$/gm)).toHaveLength(1);
+});
+
+it("only gives Claude code lookup flags, and only counts assistant usage for Pi", () => {
+  const lookup = { mcpJson: "mcp config.json", allow: ["x", "y"] };
+  expect(lookupArgs(new Claude(), lookup)).toEqual(["--mcp-config", "mcp config.json", "--allowedTools", "x,y"]);
+  expect(lookupArgs(new Pi(), lookup)).toEqual([]);
+  expect(lookupArgs(new Generic("other", null), lookup)).toEqual([]);
+  const session = join(scratch(), "session.jsonl");
+  const lines = [
+    { message: { role: "assistant", usage: { input: 3, output: 2, cacheRead: 4, cacheWrite: 5, cost: { total: 0.5 } } } },
+    { message: { role: "user", usage: { input: 99 } } },
+  ];
+  writeFileSync(session, [...lines.map((line) => JSON.stringify(line)), "{"].join("\n"));
+  const pi = new Pi();
+  expect(pi.usage(session)).toEqual({ input: 3, output: 2, cacheRead: 4, cacheWrite: 5, costUsd: 0.5 });
+  lines.push({ message: { role: "assistant", usage: { input: 1 } } });
+  writeFileSync(session, lines.map((line) => JSON.stringify(line)).join("\n"));
+  expect(pi.usage(session)).toMatchObject({ input: 4, costUsd: null });
+});

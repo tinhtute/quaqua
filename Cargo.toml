@@ -1,6 +1,0 @@
-# Virtual workspace root: lets `cargo build --release` / `cargo test` run from the
-# repo root. No [package] here on purpose — the `quaqua` binary lives in
-# crates/qq-core.
-[workspace]
-resolver = "2"
-members = ["crates/qq-core"]

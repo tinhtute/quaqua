@@ -1,0 +1,346 @@
+import path from "node:path";
+import type { DatabaseSync } from "../db/sqlite.js";
+import { install as installAuditor } from "../auditor/index.js";
+import { INSTALL as installAuthority } from "../authority/index.js";
+import { checkOrchestration } from "../authority/policy.js";
+import { install as installBacklog } from "../backlog/verbs.js";
+import { INSTALL as installBus } from "../bus/index.js";
+import { installConfig, type CheckConfigWrite } from "../config/verbs.js";
+import type { Harness } from "../config/index.js";
+import type { DaemonHost } from "../contracts/index.js";
+import { Daemon, daemonCmd } from "../daemon/index.js";
+import { defaultRunsDir } from "../db/path.js";
+import {
+  lookupArgs,
+  Registry as DriverRegistry,
+  type HarnessDriver,
+} from "../driver/index.js";
+import {
+  acquire as gridAcquire,
+  arrange as gridArrange,
+  deferredStatuses,
+  HerdrPanes,
+  installGrid,
+  reconcile as gridReconcile,
+  scopeFromRunsDir,
+} from "../grid/index.js";
+import { CliHerdr, type HerdrClient } from "../herdr/index.js";
+import {
+  cliPanes,
+  farmOf,
+  INSTALL as installIdentity,
+  sessionRetag,
+} from "../identity/index.js";
+import { installInit } from "../init/index.js";
+import { install as installKb, prepareCodeLookup } from "../kb/index.js";
+import { installMemory } from "../memory/index.js";
+import { installMcp } from "../mcp/index.js";
+import {
+  INSTALL as installMerge,
+  protectedInteg,
+  resolve as resolveGitRef,
+  run as runMerge,
+} from "../merge/index.js";
+import { install as installPlaybook } from "../playbook/index.js";
+import { captureClosed, openSpawned } from "../run/capture.js";
+import { close as closeRun, INSTALL as installRun, open as openRun } from "../run/index.js";
+import { install as installSkills } from "../skills/index.js";
+import { install as installSource } from "../source/index.js";
+import { INSTALL as installStatus } from "../status/index.js";
+import { install as installSupervisor } from "../supervisor/index.js";
+import { register as registerCleanup } from "../task/cleanup.js";
+import { INSTALL as installTaskCreate } from "../task/create.js";
+import type {
+  CleanupRunDeps,
+  ErrorShape,
+  SpawnCommandDeps,
+  SpawnDriver,
+} from "../task/deps.js";
+import { settle as settleTask, unverifiedParents } from "../task/graph.js";
+import {
+  registerPipeline,
+  registerPipelineCli,
+  type PipelineDeps,
+} from "../task/pipeline_io.js";
+import { installPrompt, type PromptDeps } from "../task/prompt.js";
+import { disputes, parseVerdict, verdictAsk } from "../task/report_contract.js";
+import { checkReviewPair } from "../task/review_pair.js";
+import { spawn as spawnWorker } from "../task/spawn.js";
+import {
+  existingPane,
+  leadSpawnCli,
+  spawnPlaced,
+  workerSpawnCli,
+} from "../task/spawn_cmd.js";
+import { clearStub, resumeCap, writeDeathStub } from "../task/watchdog.js";
+import { registerWorkerFlow, type WorkerDeps } from "../task/worker_io.js";
+import { INSTALL as installTranscripts } from "../transcripts/index.js";
+import { INSTALL as installUp } from "../up/index.js";
+import {
+  CliError,
+  coreCommands,
+  EXIT_USAGE,
+  Registry,
+  VERSION,
+  type CliEnv,
+  type Install,
+} from "./index.js";
+
+const drivers = DriverRegistry.native();
+
+function toSpawnDriver(driver: HarnessDriver): SpawnDriver {
+  return {
+    harness: driver.harness(),
+    herdrKind: driver.herdrKind(),
+    trustsFolderDialog: driver.trustsFolderDialog(),
+    launchArgs: (model, effort) => driver.launchArgs(model, effort),
+  };
+}
+
+function resolveDriver(harness: Harness): HarnessDriver | undefined {
+  return drivers.resolve(harness) ?? undefined;
+}
+
+const checkConfigWrite: CheckConfigWrite = (db: DatabaseSync, caller: string): string | null => {
+  const decision = checkOrchestration(db, caller, "config_write", "fenced");
+  return decision.kind === "allowed" ? null : decision.refusal.reason;
+};
+
+const retagSession = (pane: string, cwd: string, workspace: string): Promise<unknown> =>
+  sessionRetag(cliPanes(), pane, cwd, workspace);
+
+const retagInitWorkspace = async (workspace: string): Promise<"skipped" | "tagged"> => {
+  const pane = process.env.HERDR_PANE_ID;
+  if (!pane) return "skipped";
+  const res = await sessionRetag(cliPanes(), pane, workspace, workspace);
+  return res?.kind === "tagged" ? "tagged" : "skipped";
+};
+
+export function createSpawnCommandDeps(): SpawnCommandDeps {
+  return {
+    resolve(harness: Harness): SpawnDriver | undefined {
+      const driver = resolveDriver(harness);
+      return driver ? toSpawnDriver(driver) : undefined;
+    },
+    codeLookupArgs(driver: SpawnDriver, root: string, home: string): readonly string[] | undefined {
+      const resolved = drivers.get(driver.harness);
+      if (!resolved) return undefined;
+      const launch = prepareCodeLookup(root, home);
+      if (!launch) return undefined;
+      const args = lookupArgs(resolved, launch);
+      return args.length > 0 ? args : undefined;
+    },
+    installHook(harnessName: string, worktree: string): void {
+      const driver = drivers.get(harnessName);
+      if (!driver) return;
+      const gate = path.join(worktree, "scripts", "hooks", "herdr-gate.sh");
+      driver.installHook(worktree, gate);
+    },
+    checkReviewPair,
+    farmId(runsDir: string): string | null {
+      const parent = path.dirname(runsDir);
+      return parent && parent !== runsDir ? farmOf(parent) : null;
+    },
+    arrangePane(herdr: HerdrClient, db: DatabaseSync, farm: string | null | undefined, pane: string, fresh: boolean) {
+      return gridArrange(
+        new HerdrPanes(herdr),
+        farm ?? undefined,
+        { panes: [pane] },
+        fresh ? [] : deferredStatuses(db),
+      );
+    },
+  };
+}
+
+const spawnCommandDeps = createSpawnCommandDeps();
+
+const cleanupRunDeps: CleanupRunDeps = {
+  stopKeys(harness: Harness): readonly string[] | undefined {
+    const driver = resolveDriver(harness);
+    return driver ? driver.stopSequences().flat() : undefined;
+  },
+  openSpawned,
+  closeRun(db: DatabaseSync, workflow: string, outcome: "cleaned_up", nowMs: number): void {
+    closeRun(db, workflow, outcome, null, nowMs);
+  },
+};
+
+const gridCleanupDeps = {
+  HerdrPanes,
+  scopeFromRunsDir,
+  acquire: gridAcquire,
+  reconcile: gridReconcile,
+};
+
+const promptDeps: PromptDeps = {
+  resumeCap(error, exhausted, retryMax) {
+    return resumeCap({ kind: error.kind, cause: error.reason }, exhausted, retryMax);
+  },
+  errorShape(harness: Harness): ErrorShape | undefined {
+    const shape = resolveDriver(harness)?.errorShape();
+    return shape === "claude" || shape === "pi" || shape === "agy" || shape === "opencode"
+      ? shape
+      : undefined;
+  },
+  clearStub,
+  writeDeathStub,
+};
+
+const taskGraph = {
+  unverifiedParents,
+  settle: settleTask,
+};
+
+const reviewContract = {
+  disputes,
+  parseVerdict,
+  verdictAsk,
+};
+
+function isFullDaemon(daemon: DaemonHost | undefined): daemon is Daemon {
+  return daemon instanceof Daemon;
+}
+
+const installWorkerFlow: Install = (_registry, daemon) => {
+  if (!isFullDaemon(daemon)) return;
+  const deps: WorkerDeps = {
+    herdr: daemon.herdr(),
+    runsDir: daemon.runsDir(),
+    graph: taskGraph,
+    spawn(db, spec, now) {
+      return spawnWorker(db, daemon.herdr(), spawnCommandDeps, spec, now);
+    },
+    acquirePane(repo, runsDir) {
+      return gridAcquire(new HerdrPanes(daemon.herdr()), repo, scopeFromRunsDir(runsDir), runsDir);
+    },
+    openRun(db, run) {
+      openRun(db, run);
+    },
+    closeRun,
+    captureClosed(journal, dbPath, id) {
+      return captureClosed(journal, daemon.herdr(), drivers, dbPath, id);
+    },
+  };
+  registerWorkerFlow(daemon, deps);
+};
+
+const installPipeline: Install = (registry, daemon) => {
+  registerPipelineCli(registry);
+  installMerge(registry, daemon);
+  if (!isFullDaemon(daemon)) return;
+  const deps: PipelineDeps = {
+    herdr: daemon.herdr(),
+    runsDir: daemon.runsDir(),
+    graph: taskGraph,
+    review: reviewContract,
+    watch(workflow, filePath) {
+      daemon.watchReport(workflow, filePath);
+    },
+    async existingPane(name) {
+      return (await existingPane(daemon.herdr(), name)) ?? null;
+    },
+    spawnPlaced(db, anchor, worker) {
+      return spawnPlaced(
+        {
+          db,
+          herdr: daemon.herdr(),
+          deps: spawnCommandDeps,
+          runsDir: daemon.runsDir(),
+          anchor,
+          nowMs: Date.now(),
+        },
+        {
+          ...worker,
+          recordBase: worker.recordBase ?? undefined,
+        },
+      );
+    },
+    resolveRef: resolveGitRef,
+    protectedInteg,
+    merge: runMerge,
+  };
+  registerPipeline(daemon, deps);
+};
+
+/**
+ * Every module's install, mirroring `crates/qq-core/src/cli/mod.rs::MODULES` (22 entries).
+ */
+export const MODULES: readonly Install[] = [
+  installWorkerFlow,
+  installTaskCreate,
+  installBus,
+  installConfig(checkConfigWrite),
+  installAuthority,
+  installPipeline,
+  installPrompt(
+    promptDeps,
+    workerSpawnCli(spawnCommandDeps),
+    (daemon) => registerCleanup(daemon, gridCleanupDeps, cleanupRunDeps),
+  ),
+  installGrid(leadSpawnCli(spawnCommandDeps)),
+  installStatus,
+  installPlaybook,
+  installMemory(retagSession),
+  installTranscripts,
+  installIdentity,
+  installInit(retagInitWorkspace),
+  installAuditor,
+  installRun,
+  installSkills,
+  installKb,
+  installBacklog,
+  installSource,
+  installSupervisor,
+  installUp,
+];
+
+/**
+ * Builds the full CLI registry and daemon with all core commands and all 22 MODULES installed.
+ */
+export function assemble(env: CliEnv, herdr: HerdrClient = new CliHerdr()): {
+  registry: Registry;
+  daemon: Daemon;
+} {
+  const registry = new Registry();
+  for (const cmd of coreCommands()) {
+    registry.register(cmd);
+  }
+  registry.register({
+    name: "daemon",
+    help: "daemon [install [--dry-run] | start | stop | status]: run or manage the workspace daemon",
+    run: async (runEnv, args) => {
+      const res = await daemonCmd(runEnv.runsDir, args, () => assemble(runEnv, herdr).daemon);
+      if (res.exitCode !== 0) {
+        throw new CliError(
+          res.exitCode === 2 ? EXIT_USAGE : res.exitCode,
+          res.stderr.trim() || `daemon exited ${res.exitCode}`,
+        );
+      }
+      return res.stdout.trimEnd();
+    },
+  });
+
+  const daemon = Daemon.new(env.runsDir, { herdr });
+  for (const install of MODULES) {
+    install(registry, daemon);
+  }
+  installMcp(registry, daemon);
+  return { registry, daemon };
+}
+
+/** Full CLI entry point for the `quaqua` binary. */
+export async function runCli(argv: readonly string[] = process.argv.slice(2)): Promise<number> {
+  if (argv[0] === "--version" || argv[0] === "-V") {
+    console.log(`quaqua ${VERSION}`);
+    return 0;
+  }
+  const env: CliEnv = { runsDir: defaultRunsDir() };
+  try {
+    const { registry } = assemble(env);
+    return await registry.dispatch(env, argv);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`quaqua: ${msg}`);
+    return 1;
+  }
+}

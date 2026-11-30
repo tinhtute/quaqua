@@ -1,16 +1,9 @@
 name: Test
 
-# Every PR into main, and every push to main, runs the workspace test suite, the
-# workspace clippy gate, the cos-memory mod's tests, and lints the workflow
-# files. The check names are "Test / cargo test (workspace)" (which carries the
-# clippy and hermetic-DB steps), "Test / cargo check (aarch64-apple-darwin)",
-# "Test / cos-memory mod tests" and "Test / actionlint (workflows)".
-#
-# Required today: ruleset 25703680 requires only "cargo test (workspace)" and
-# "actionlint (workflows)". "cos-memory mod tests" and "cargo check
-# (aarch64-apple-darwin)" are NOT required yet, so a red one shows on the PR but
-# does not block the merge until that context is added to the ruleset. Reword
-# this to "all required" only once they are.
+# Every PR into main, and every push to main, runs the TypeScript/Bun engine
+# test suite, the cos-memory mod's tests, and lints the workflow files. The
+# check names are "Test / TypeScript engine tests", "Test / cos-memory mod tests",
+# and "Test / actionlint (workflows)".
 on:
   pull_request:
     branches: [main]
@@ -27,94 +20,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: cargo test (workspace)
+  ts:
+    name: TypeScript engine tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # Same pin as release.yml: the stable ref that carries toolchain 1.99.0,
-      # the toolchain the workspace is developed and tested against. The action
-      # installs with --profile minimal, so clippy has to be asked for by name.
-      - uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7
+      - uses: oven-sh/setup-bun@v2
         with:
-          toolchain: 1.99.0
-          components: clippy
+          bun-version: "1.3.4"
 
-      - uses: Swatinem/rust-cache@v2
+      - name: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
-      # The runner has neither herdr nor tmux. Every test that reaches for the
-      # daemon sets GRID_SKIP=1 + QUAQUA_TEST=1, so the whole suite runs here.
-      - name: cargo test --locked
-        run: cargo test --locked
+      - name: bun run typecheck
+        run: bun run typecheck
 
-      # The workspace is clippy-clean as of #256; this keeps it that way. Same
-      # toolchain and warm target/ as the step above, so the cost is the check
-      # pass only. --all-targets includes the test targets: a warning that only
-      # fires inside a #[cfg(test)] module is still a warning to fix.
-      - name: cargo clippy --locked --all-targets -- -D warnings
-        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: bun run build
+        run: bun run build
 
-      # The suite must be hermetic with respect to the live workspace database:
-      # no test may open <passwd home>/quaqua/runs/qq.db* or runs/quaqua.db*
-      # (the files the owner's real workspace runs on). tests/hermetic.sh traces
-      # every open(2) of those paths across the whole suite and fails listing each hit,
-      # and plants a decoy there for the traced run: an existence-gated open of
-      # a path that does not exist calls no open(2) at all, which the runner's
-      # missing workspace directory would otherwise hide.
-      #
-      # A second full run is deliberate: this step gates a second, independent
-      # property, and the step above keeps reporting the suite's own result.
-      # The build is already warm in target/, so the cost is suite runtime only.
-      #
-      # ubuntu-latest ships no strace; install it (the guard fails without it).
-      #
-      # Both hermetic steps run even after an earlier step failed: a clippy
-      # warning must not hide the hermetic-DB result until the lint is fixed.
-      - name: Install strace
-        if: success() || failure()
-        run: |
-          set -euo pipefail
-          if ! command -v strace >/dev/null 2>&1; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends strace
-          fi
-          strace --version
-
-      - name: hermetic workspace (no live workspace DB opens)
-        if: success() || failure()
-        run: bash tests/hermetic.sh
-
-  # The engine ships darwin release assets, and cfg(target_os = "macos") code
-  # is not compiled by the Linux jobs above. This type-checks the whole
-  # workspace, tests included, on a macOS runner so a darwin-only break fails
-  # the PR instead of the release. Check only: the C deps (ring, libsqlite3)
-  # are proven by the release build; the Rust cfg(macos) code is what this
-  # guards. Not required in the ruleset yet.
-  darwin-check:
-    name: cargo check (aarch64-apple-darwin)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@ff7f6a3374ce205788da40198ec918bd5d67aea7
-        with:
-          toolchain: 1.99.0
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: cargo check --locked --all-targets
-        run: cargo check --locked --all-targets --target aarch64-apple-darwin
+      - name: bun test
+        run: bun test
 
   # The cos-memory mod's tests are plain `node:test` files with no dependencies
   # (mods/cos-memory/package.json declares none), so a pinned Node major is the
   # whole setup: no install step, no lockfile, nothing to cache.
-  #
-  # Node 22+ takes glob patterns for --test and no longer expands a directory
-  # argument, so the pattern is quoted and matched by the runner itself rather
-  # than by the shell; `tests/**/*.test.js` is the same set the mod's own
-  # `npm test` (node --test tests/) selects on the majors that still accept a
-  # directory.
   mods:
     name: cos-memory mod tests
     runs-on: ubuntu-latest
@@ -125,11 +55,6 @@ jobs:
         with:
           node-version: 24
 
-      # node --test exits 0 when its glob selects no file, so a renamed or moved
-      # tests/ (or a switch to .mjs) would turn this gate into a silent green
-      # with zero tests. The guard selects the same set the node glob does — any
-      # *.test.js at any depth under tests/ — and fails the step when it is
-      # empty.
       - name: node --test mods/cos-memory/tests
         run: |
           set -euo pipefail
@@ -139,22 +64,11 @@ jobs:
           fi
           node --test "mods/cos-memory/tests/**/*.test.js"
 
-      # The mod's documented test set is the node tests above plus this script
-      # (mods/cos-memory/README.md). Its claude-CLI checks skip when claude is
-      # not on PATH, so it is safe on a bare runner.
       - name: install smoke (mods/cos-memory/tests/install_smoke.sh)
         run: bash mods/cos-memory/tests/install_smoke.sh
 
   # Lints .github/workflows/*.yml itself. Separate job so a lint failure never
   # hides the test result, and the two are required independently.
-  #
-  # Pinned to a version *and* to the release tarball's SHA256 taken from that
-  # release's checksums file: a swapped or truncated asset fails the checksum
-  # instead of running, and a new actionlint release cannot turn the gate red
-  # on an unchanged workflow.
-  #
-  # actionlint also shellchecks every `run:` script when `shellcheck` is on
-  # PATH; ubuntu-latest ships one, so the scripts are covered too.
   actionlint:
     name: actionlint (workflows)
     runs-on: ubuntu-latest

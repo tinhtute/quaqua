@@ -1,0 +1,206 @@
+import { describe, expect, it, vi } from "bun:test";
+import { gateEvaluate, gateEvaluateIn, gateEvaluateReader, gateAskJson } from "../src/authority/index.js";
+import { scanShell, tokenize } from "../src/authority/tokenizer.js";
+
+const bash = (command: string, cwd?: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd });
+describe("Rust authority gate command cases", () => {
+  it.each([
+    "timeout 60 git push origin x",
+    "timeout -s KILL 5 git push",
+    "xargs -I{} git push",
+    "xargs -I {} git push origin {}",
+    "xargs -n1 git push",
+    "xargs -P 4 -n 1 git push",
+    "echo x | xargs git push",
+    "env -S 'git push origin x'",
+    "env --split-string='git push'",
+    "find . -exec git push \\;",
+    "find . -execdir git push {} +",
+    "echo 'git push' | bash",
+    "echo 'git push' | sh",
+    "echo 'git push' | zsh -s",
+    "bash -s <<< 'git push'",
+    "sh <<EOF\ngit push\nEOF",
+    "ksh -c 'git push'",
+    "fish -c 'git push'",
+    "dash -c 'git push'",
+    "busybox sh -c 'git push'",
+    "git -c alias.p=push p",
+    "git -calias.p='push origin' p",
+    "git -c alias.p='!git push' p",
+  ])("block %s", (cmd) => expect(gateEvaluate(bash(cmd)).kind).toBe("block"));
+  it.each([
+    "timeout 60 cargo test",
+    "xargs -I{} echo {}",
+    "xargs -n1 git status",
+    "env -S 'git status'",
+    "env FOO=1 git log",
+    "find . -name '*.rs' -exec grep push {} +",
+    "find . -exec git status {} \\;",
+    "echo 'git push' | wc -c",
+    "echo hello | bash",
+    "bash scripts/build.sh",
+    "bash -s <<< 'echo hi'",
+    "ksh -c 'echo hi'",
+    "busybox sh -c 'ls'",
+    "git -c user.name=x status",
+    "git -c alias.st=status st",
+    "gh pr view 12",
+    "herdr pane list",
+  ])("allow %s", (cmd) => expect(gateEvaluate(bash(cmd)).kind).toBe("allow"));
+  it.each([
+    "gh pr merge 12",
+    "gh pr merge --squash --auto",
+    "gh pr -R o/r merge 12",
+    "gh api -X PUT repos/o/r/pulls/12/merge",
+    "gh api --method POST repos/o/r/merges -f base=main -f head=x",
+    "gh api repos/o/r/pulls/12/merge -X PUT",
+    "gh api graphql -f query='mutation { mergePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }'",
+    "echo go && gh pr merge 3",
+  ])("block %s", (cmd) => expect(gateEvaluate(bash(cmd)).kind).toBe("block"));
+  it.each([
+    "gh pr view 12",
+    "gh pr list",
+    "gh api repos/o/r/pulls/12",
+    "gh api -X GET repos/o/r/pulls/12/merge",
+  ])("allow %s", (cmd) => expect(gateEvaluate(bash(cmd)).kind).toBe("allow"));
+  it.each([
+    "herdr pane close 1-2",
+    "herdr pane close --current",
+    "herdr tab close 1",
+    "herdr workspace close w",
+    "herdr --session x pane close p",
+  ])("block %s", (cmd) => expect(gateEvaluate(bash(cmd)).kind).toBe("block"));
+});
+
+describe("gate_fix parity for wrappers and Git commands", () => {
+  it.each([
+    "env -0iu FOO git push origin feat",
+    "env -vi -u FOO git push origin feat",
+    "sudo -HEu root git push origin feat",
+    "sudo -nkH -g wheel git push origin feat",
+    "xargs -rtn1 git push origin feat",
+    "xargs -0rI{} git push origin feat",
+    "timeout -pvk 3 9 git push origin feat",
+    "nice -n5 git push origin feat",
+    "nice -5 git push origin feat",
+    "ionice -tc3 git push origin feat",
+    "stdbuf -oL -eL git push origin feat",
+    "env -iC /tmp herdr workspace create",
+    "sudo -HEu root herdr pane close p1",
+    "ssh host git push origin feat",
+    "chroot / git push origin feat",
+    "lockf /tmp/l git push origin feat",
+    "runuser -u x git push origin feat",
+    "systemd-run --user git push origin feat",
+    "nsenter -t 1 git push origin feat",
+    "unshare -r git push origin feat",
+    "proxychains4 -q git push origin feat",
+    "direnv exec . git push origin feat",
+    "mise exec -- git push origin feat",
+    "op run -- git push origin feat",
+    "lockf /tmp/l herdr pane split p1",
+    "direnv exec . herdr pane close p1",
+    "watch -n1 'git push origin feat'",
+    "flock -n /tmp/l -c 'git push origin feat'",
+    "script -qc 'git push origin feat' /dev/null",
+    "ssh host 'git push origin feat'",
+    "tmux new-session -d 'git push origin feat'",
+    "su -c 'git push origin feat' root",
+    "sg wheel -c 'git push origin feat'",
+  ])("block %s", async (cmd) => {
+    expect((await gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "cos" }, bash(cmd))).kind).toBe("block");
+  });
+  it.each([
+    "git status",
+    "git -C /tmp/x log --oneline",
+    "git -c user.name=a -c user.email=a@b commit -q --allow-empty -m msg",
+    "git -c user.name=a commit -m x",
+    "git -c commit.gpgsign=false commit -m x",
+    "git --no-pager log",
+    "git -p diff --stat",
+    "git --version",
+    "git --no-optional-locks status",
+    "git --git-dir=.git status",
+    "git --namespace foo status",
+    "git --bare log",
+    "GIT_CONFIG_GLOBAL=/dev/null git status",
+    "export HOME=/tmp/h GIT_CONFIG_GLOBAL=/dev/null; git log",
+    "GIT_CONFIG_NOSYSTEM=1 git log",
+    "GIT_EDITOR=true git rebase --continue",
+    "GIT_EDITOR=true git cherry-pick --continue",
+    "GIT_EDITOR=: git commit",
+    "git config user.name",
+    "git config --show-origin --get-all remote.origin.pushurl",
+    "git config --get core.fsmonitor",
+    "git config --global user.name tui",
+    "git config core.pager",
+    "git commit -m 'git push notes'",
+    "git log --grep push",
+  ])("allow %s", async (cmd) => {
+    expect((await gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "unknown" }, bash(cmd))).kind).toBe("allow");
+  });
+  it.each([
+    "git -c core.fsmonitor='git push origin HEAD:main;:' status",
+    "git config core.fsmonitor 'git push origin HEAD:main;:'",
+    "git config --file x core.fsmonitor 'git push origin HEAD:main;:'",
+    "GIT_EXTERNAL_DIFF+='git push origin HEAD:main;:' git diff",
+    "git rebase -x 'git push origin HEAD:main' main",
+    "git rebase --exec 'git push origin HEAD:main' main",
+    "git bisect run git push origin HEAD:main",
+    "git submodule foreach 'git push origin HEAD:main'",
+    "git fetch --upload-pack='git push origin HEAD:main' origin",
+    "git ls-remote --upload-pack='git push origin HEAD:main' origin",
+  ])("block %s", async (cmd) => {
+    expect((await gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "cos" }, bash(cmd))).kind).toBe("block");
+  });
+});
+
+describe("gate inputs and approval flow", () => {
+  it.each(["", "   ", "{}", '{"tool_input":{}}', '{"tool_input":{"command":5}}', '{"tool_input":{"command":null}}',
+    '{"tool_input":{"command":""}}', "not json"])("fails closed for %j", (input) => {
+    expect(gateEvaluate(input).kind).toBe("block");
+  });
+  it("blocks a failing reader", () => {
+    expect(gateEvaluateReader(() => { throw new Error("unreadable"); }).kind).toBe("block");
+  });
+  it("preserves shell words, substitutions, redirects and the command after a heredoc", () => {
+    expect(tokenize("cat <<-EOF\n\tliteral text\n\tEOF\necho \"a b\" $(printf c) >out")).toEqual([
+      ["cat"], ["printf", "c"], ["echo", "a b"],
+    ]);
+  });
+  it("records both-stream file redirects without treating FD duplications as files", async () => {
+    for (const cmd of ["echo x >& USER.md", 'echo x >&"USER.md"', "echo x &> USER.md"]) {
+      expect(scanShell(cmd)).toMatchObject({ commands: [["echo", "x"]], redirects: ["USER.md"] });
+      expect((await gateEvaluateIn({ runsDir: "/workspace/runs", lookupCaller: () => "cos" },
+        bash(cmd, "/workspace"))).kind).toBe("block");
+    }
+    expect(scanShell("echo x 2>&1 >& 2 2>&-")).toMatchObject({ commands: [["echo", "x"]], redirects: [] });
+  });
+  it.each([
+    "gh pr merge 12", "gh pr merge 12 --repo owner/repo --squash --delete-branch --match-head-commit abc0123",
+  ])("asks only the CoS for the canonical line %s", async (cmd) => {
+    const verdict = await gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "cos" }, bash(cmd));
+    expect(verdict).toEqual({ kind: "ask", reason: "approval list: gh pr merge" });
+    expect(JSON.parse(gateAskJson("reason"))).toEqual({ hookSpecificOutput: {
+      hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: "reason",
+    } });
+    expect((await gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "other" }, bash(cmd))).kind).toBe("block");
+  });
+  it.each(["gh  pr merge 12", "gh pr merge 12 --auto", "gh pr merge 12; echo done",
+    "gh pr merge 12 --delete-branch --squash", "gh pr merge 12\n", "env gh pr merge 12",
+  ])("never asks for a noncanonical merge: %s", async (cmd) => {
+    const lookupCaller = vi.fn(() => "cos" as const);
+    expect((await gateEvaluateIn({ runsDir: "unused", lookupCaller }, bash(cmd))).kind).toBe("block");
+    expect(lookupCaller).not.toHaveBeenCalled();
+  });
+  it("only identifies the caller for an approval-listed action", async () => {
+    const lookupCaller = vi.fn(() => { throw new Error("daemon down"); });
+    const env = { runsDir: "unused", lookupCaller };
+    expect((await gateEvaluateIn(env, bash("git status"))).kind).toBe("allow");
+    expect((await gateEvaluateIn(env, bash("git push"))).kind).toBe("block");
+    expect(lookupCaller).not.toHaveBeenCalled();
+    expect((await gateEvaluateIn(env, bash("git tag v1"))).kind).toBe("block");
+    expect(lookupCaller).toHaveBeenCalledOnce();
+  });
+});

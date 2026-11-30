@@ -11,7 +11,9 @@ auditor/logs/
 
 # machine-local, generated per machine
 __pycache__/
-target/
+node_modules/
+dist/
+release-dist/
 .claude/agents/tldraw-offline.md
 .claude/skills/tldraw-offline/
 

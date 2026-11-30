@@ -1,0 +1,4 @@
+{"type":"message","timestamp":"2026-11-21T10:00:00.000Z","message":{"role":"user","content":[{"type":"text","text":"fix the bug"}]}}
+{"type":"message","timestamp":"2026-11-21T10:00:01.000Z","message":{"role":"assistant","content":[{"type":"text","text":"on it"},{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}],"usage":{"input":100,"output":9,"cacheRead":1,"cacheWrite":2,"cost":{"total":0.25}}}}
+{"type":"message","timestamp":"2026-11-21T10:00:02.000Z","message":{"role":"toolResult","toolCallId":"c1","content":[{"type":"text","text":"a.rs"}],"isError":true}}
+{"type":"message","timestamp":"2026-11-21T10:00:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"finished"}],"usage":{"input":50,"output":4,"cost":{"total":0.5}}}}
