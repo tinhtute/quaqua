@@ -1,15 +1,15 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "../src/db/sqlite.js";
+import type { DatabaseSync } from "../src/core/db/sqlite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { refusals, refuse } from "../src/authority/policy.js";
-import { seed } from "../src/config/index.js";
-import { openDb } from "../src/db/index.js";
-import { FakeHerdr, Reply, Verb } from "../src/herdr/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
-import { checkReviewModel, runLead, runWorker, workerSpawnAs, workerSpawnWith, type Ctx } from "../src/task/spawn_cmd.js";
-import { liveHarness, spawnWith, type SpawnSpec } from "../src/task/spawn.js";
+import { refusals, refuse } from "../src/governance/authority/policy.js";
+import { seed } from "../src/governance/config/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
+import { TestWorkspace } from "./testkit/index.js";
+import { checkReviewModel, runLead, runWorker, workerSpawnAs, workerSpawnWith, type Ctx } from "../src/orchestration/task/spawn_cmd.js";
+import { liveHarness, spawnWith, type SpawnSpec } from "../src/orchestration/task/spawn.js";
 
 const fixture = fs.readFileSync(new URL("./fixtures/team.toml", import.meta.url), "utf8");
 let ws: TestWorkspace, db: DatabaseSync, herdr: FakeHerdr, ctx: Ctx, repo: string;

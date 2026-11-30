@@ -1,14 +1,14 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { refusals } from "../src/authority/policy.js";
-import { ack, inbox, mail, send, stateMail, workflowLive } from "../src/bus/index.js";
+import { refusals } from "../src/governance/authority/policy.js";
+import { ack, inbox, mail, send, stateMail, workflowLive } from "../src/workspace/bus/index.js";
 import { Store } from "../src/daemon/store.js";
 import { Supervisor } from "../src/daemon/supervisor.js";
 import type { FullDaemonCtx } from "../src/daemon/types.js";
-import { acquire, arrangeFiltered, HerdrPanes, reconcile, reconcileArgs, takeGridLock } from "../src/grid/index.js";
-import { FakeHerdr, Reply, Verb } from "../src/herdr/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import { acquire, arrangeFiltered, HerdrPanes, reconcile, reconcileArgs, takeGridLock } from "../src/orchestration/grid/index.js";
+import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 let ws: TestWorkspace;
 let store: Store;

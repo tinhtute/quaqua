@@ -1,10 +1,10 @@
 import { unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "bun:test";
-import { init, resolveSpawn, Seeded } from "../src/config/index.js";
-import { openDb } from "../src/db/index.js";
-import { run } from "../src/init/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import { init, resolveSpawn, Seeded } from "../src/governance/config/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { run } from "../src/governance/init/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 it("initializes the workspace and resolves the persisted task kind after removing team.toml", async () => {
   const ws = new TestWorkspace("skeleton-config");

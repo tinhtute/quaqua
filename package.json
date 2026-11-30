@@ -12,7 +12,7 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc && bun -e \"import fs from 'node:fs'; fs.cpSync('src/db/sql','dist/db/sql',{recursive:true}); fs.chmodSync('dist/main.js',0o755);\"",
+    "build": "tsc && bun -e \"import fs from 'node:fs'; fs.cpSync('src/core/db/sql','dist/core/db/sql',{recursive:true}); fs.chmodSync('dist/main.js',0o755);\"",
     "test": "bun test tests",
     "test:watch": "bun test --watch tests",
     "quaqua": "bun src/main.ts"

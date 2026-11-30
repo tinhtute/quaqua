@@ -24,9 +24,9 @@ import {
   type ServiceSpec,
   type Source,
 } from "../src/daemon/index.js";
-import { openDb } from "../src/db/index.js";
-import { DB_FILE } from "../src/db/path.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { DB_FILE } from "../src/core/db/path.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 describe("daemon/schedule", () => {
   it("pullDue advances schedule before pull and files each source item once", async () => {

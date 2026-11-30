@@ -4,9 +4,9 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "bun:test";
 import { assemble, MODULES } from "../src/cli/modules.js";
 import { Daemon } from "../src/daemon/index.js";
-import { openDb } from "../src/db/index.js";
-import { FakeHerdr } from "../src/herdr/fake.js";
-import { StaticPeerCredProvider } from "../src/identity/peer.js";
+import { openDb } from "../src/core/db/index.js";
+import { FakeHerdr } from "../src/orchestration/herdr/fake.js";
+import { StaticPeerCredProvider } from "../src/governance/identity/peer.js";
 import {
   BUN_INTEG_CHECK_CMD,
   BUN_SUBDIR_INTEG_CHECK_CMD,
@@ -14,11 +14,11 @@ import {
   resolveCheck,
   TS_INTEG_CHECK_CMD,
   TS_SUBDIR_INTEG_CHECK_CMD,
-} from "../src/merge/index.js";
-import { call, createRequest } from "../src/rpc/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
-import { registerPipeline } from "../src/task/pipeline_io.js";
-import { disputes, parseVerdict, verdictAsk } from "../src/task/report_contract.js";
+} from "../src/orchestration/merge/index.js";
+import { call, createRequest } from "../src/core/rpc/index.js";
+import { TestWorkspace } from "./testkit/index.js";
+import { registerPipeline } from "../src/orchestration/task/pipeline_io.js";
+import { disputes, parseVerdict, verdictAsk } from "../src/orchestration/task/report_contract.js";
 
 const workspaces: TestWorkspace[] = [];
 const tempDirs: string[] = [];

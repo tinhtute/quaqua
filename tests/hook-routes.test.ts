@@ -2,8 +2,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "bun:test";
-import { run } from "../src/init/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import { run } from "../src/governance/init/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 const ROUTED = [
   "Bash", "Write", "Edit", "MultiEdit",

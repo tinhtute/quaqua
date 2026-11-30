@@ -5,10 +5,10 @@ import {
   FOREIGN_UID,
   PRINCIPAL,
   UNMAPPED_PEER,
-} from "../src/contracts/index.js";
-import { openDb } from "../src/db/index.js";
-import { DB_FILE } from "../src/db/path.js";
-import { FakeHerdr } from "../src/herdr/index.js";
+} from "../src/core/contracts/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { DB_FILE } from "../src/core/db/path.js";
+import { FakeHerdr } from "../src/orchestration/herdr/index.js";
 import {
   cosLabelIn,
   DEFAULT_COS_LABEL,
@@ -19,15 +19,15 @@ import {
   recordIdentity,
   retagCos,
   type PaneOps,
-} from "../src/identity/index.js";
+} from "../src/governance/identity/index.js";
 import {
   ancestry,
   HerdrPeers,
   ownUid,
   StaticPeerCredProvider,
-} from "../src/identity/peer.js";
-import { RpcError, type JsonValue } from "../src/rpc/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+} from "../src/governance/identity/peer.js";
+import { RpcError, type JsonValue } from "../src/core/rpc/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 class FakePaneOps implements PaneOps {
   panes = new Map<string, Record<string, JsonValue>>();

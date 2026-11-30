@@ -3,25 +3,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { waitFor } from "./helpers.js";
-import { refusals } from "../src/authority/policy.js";
-import { seed } from "../src/config/store.js";
+import { refusals } from "../src/governance/authority/policy.js";
+import { seed } from "../src/governance/config/store.js";
 import { Daemon, Store } from "../src/daemon/index.js";
 import type { FullDaemonCtx } from "../src/daemon/types.js";
-import { openDb } from "../src/db/index.js";
-import { WorkflowContext, type ActivityResult, type WorkflowEvent } from "../src/engine/index.js";
-import { FakeHerdr } from "../src/herdr/fake.js";
-import { StaticPeerCredProvider } from "../src/identity/peer.js";
-import { call, createRequest, responseIntoResult, type JsonValue } from "../src/rpc/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { WorkflowContext, type ActivityResult, type WorkflowEvent } from "../src/core/engine/index.js";
+import { FakeHerdr } from "../src/orchestration/herdr/fake.js";
+import { StaticPeerCredProvider } from "../src/governance/identity/peer.js";
+import { call, createRequest, responseIntoResult, type JsonValue } from "../src/core/rpc/index.js";
 import {
   newPipelineState, PipelineFlow, pipelineInput, type PipelineInput,
-} from "../src/task/pipeline.js";
-import { PipelineEffects, pipelineArgs, registerPipeline, type PipelineDeps } from "../src/task/pipeline_io.js";
-import { checkReviewPair } from "../src/task/review_pair.js";
-import { clearStub, resumeCap, writeDeathStub } from "../src/task/watchdog.js";
+} from "../src/orchestration/task/pipeline.js";
+import { PipelineEffects, pipelineArgs, registerPipeline, type PipelineDeps } from "../src/orchestration/task/pipeline_io.js";
+import { checkReviewPair } from "../src/orchestration/task/review_pair.js";
+import { clearStub, resumeCap, writeDeathStub } from "../src/orchestration/task/watchdog.js";
 import {
   judgeWorkerReport, newWorkerState, outcomeOf, WorkerActivities, WorkerFlow,
-} from "../src/task/worker_flow.js";
-import { taskDriver } from "../src/task/workflow_driver.js";
+} from "../src/orchestration/task/worker_flow.js";
+import { taskDriver } from "../src/orchestration/task/workflow_driver.js";
 
 const sha = "a".repeat(40);
 const base = "b".repeat(40);

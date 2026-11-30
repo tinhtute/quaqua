@@ -3,8 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "bun:test";
-import { Claude, Generic, Pi, Registry, lookupArgs, start, stop } from "../src/driver/index.js";
-import { Reply } from "../src/herdr/index.js";
+import { Claude, Generic, Pi, Registry, lookupArgs, start, stop } from "../src/orchestration/driver/index.js";
+import { Reply } from "../src/orchestration/herdr/index.js";
 
 const paths: string[] = [];
 function scratch(): string {

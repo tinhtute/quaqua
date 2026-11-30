@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import type { DatabaseSync } from "../db/sqlite.js";
-import { resolve as resolveActor } from "../authority/policy.js";
+import type { DatabaseSync } from "../core/db/sqlite.js";
+import { resolve as resolveActor } from "../governance/authority/policy.js";
 import type {
   DaemonHost,
   FileLockHandle,
@@ -10,21 +10,21 @@ import type {
   PeerCredProvider,
   PeerResolver,
   VerbHandler,
-} from "../contracts/index.js";
-import { PRINCIPAL, UNMAPPED_PEER } from "../contracts/index.js";
+} from "../core/contracts/index.js";
+import { PRINCIPAL, UNMAPPED_PEER } from "../core/contracts/index.js";
 import {
   CliError,
   EXIT_USAGE,
   type Install,
   type Registry,
 } from "../cli/index.js";
-import { DB_FILE } from "../db/path.js";
-import { CliHerdr, type HerdrClient } from "../herdr/index.js";
+import { DB_FILE } from "../core/db/path.js";
+import { CliHerdr, type HerdrClient } from "../orchestration/herdr/index.js";
 import {
   agentOnlyRefusal,
   getSocketFd,
   OsPeerCredProvider,
-} from "../identity/peer.js";
+} from "../governance/identity/peer.js";
 import {
   BAD_REQUEST,
   call,
@@ -39,7 +39,7 @@ import {
   type JsonValue,
   type RpcRequest,
   type RpcResponse,
-} from "../rpc/index.js";
+} from "../core/rpc/index.js";
 import { registerCallerVerb } from "./caller.js";
 import { registerGrantVerbs, type GrantDeps } from "./grant.js";
 import { AtomicFileLockProvider, WORKSPACE_LOCK_FILE } from "./lock.js";

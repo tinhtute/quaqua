@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { describe, expect, it } from "bun:test";
-import { composePromptBody, reportWellFormed } from "../src/task/prompt.js";
-import { disputes, OUTCOME_VALUES, parseVerdict, reportSkeleton, verdictAsk } from "../src/task/report_contract.js";
+import { composePromptBody, reportWellFormed } from "../src/orchestration/task/prompt.js";
+import { disputes, OUTCOME_VALUES, parseVerdict, reportSkeleton, verdictAsk } from "../src/orchestration/task/report_contract.js";
 
 const sha = "0123abc4567def890123abc4567def890123abcd";
 describe("report contract", () => {

@@ -1,18 +1,18 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "../src/db/sqlite.js";
+import type { DatabaseSync } from "../src/core/db/sqlite.js";
 import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "bun:test";
-import { seed } from "../src/config/index.js";
-import type { DaemonCtx, VerbHandler } from "../src/contracts/index.js";
-import { openDb } from "../src/db/index.js";
-import { FakeHerdr, type HerdrClient } from "../src/herdr/index.js";
-import { cleanup, today, watchdogCase } from "../src/memory/journal.js";
-import { createRequest } from "../src/rpc/index.js";
-import { cleanupLead, cleanupWorker, register, stopWorker, workerCleanupVerb } from "../src/task/cleanup.js";
-import type { CleanupRunDeps, GridPane } from "../src/task/deps.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import { seed } from "../src/governance/config/index.js";
+import type { DaemonCtx, VerbHandler } from "../src/core/contracts/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { FakeHerdr, type HerdrClient } from "../src/orchestration/herdr/index.js";
+import { cleanup, today, watchdogCase } from "../src/governance/memory/journal.js";
+import { createRequest } from "../src/core/rpc/index.js";
+import { cleanupLead, cleanupWorker, register, stopWorker, workerCleanupVerb } from "../src/orchestration/task/cleanup.js";
+import type { CleanupRunDeps, GridPane } from "../src/orchestration/task/deps.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 const DAY = "2026-11-19", NAME = "sude-thing", REPORT = "Outcome: COMPLETE\n## Lessons\nnone\n", SHA = "abc1234";
 let ws: TestWorkspace, repo: string, runs: string;

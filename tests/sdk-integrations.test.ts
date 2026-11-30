@@ -2,13 +2,13 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { SDKMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "bun:test";
-import { buildHeadlessClaudeOptions, READ_ONLY_TOOL_LIST, runHeadlessClaude } from "../src/auditor/headless.js";
-import { Claude, localClaudeCliEnv } from "../src/driver/claude.js";
-import { createQuaquaMcpServer, MCP_TOOL_SPECS } from "../src/mcp/index.js";
-import { parseRequestLine, RpcError } from "../src/rpc/index.js";
-import { checkAnswer, PiSupervisorAgent, SupervisorAnswerSchema } from "../src/supervisor/agent.js";
-import { pipelineInput } from "../src/task/pipeline.js";
-import { readSessionEntries, tail } from "../src/transcripts/index.js";
+import { buildHeadlessClaudeOptions, READ_ONLY_TOOL_LIST, runHeadlessClaude } from "../src/monitoring/auditor/headless.js";
+import { Claude, localClaudeCliEnv } from "../src/orchestration/driver/claude.js";
+import { createQuaquaMcpServer, MCP_TOOL_SPECS } from "../src/daemon/mcp/index.js";
+import { parseRequestLine, RpcError } from "../src/core/rpc/index.js";
+import { checkAnswer, PiSupervisorAgent, SupervisorAnswerSchema } from "../src/monitoring/supervisor/agent.js";
+import { pipelineInput } from "../src/orchestration/task/pipeline.js";
+import { readSessionEntries, tail } from "../src/monitoring/transcripts/index.js";
 
 describe("@anthropic-ai/claude-agent-sdk integration", () => {
   it("preserves local claude CLI auth without requiring ANTHROPIC_API_KEY", () => {

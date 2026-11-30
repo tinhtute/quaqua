@@ -1,10 +1,10 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { openDb } from "../db/index.js";
-import { DB_FILE } from "../db/path.js";
-import { outputWithin } from "../proc.js";
-import type { JsonValue } from "../rpc/index.js";
+import { openDb } from "../core/db/index.js";
+import { DB_FILE } from "../core/db/path.js";
+import { outputWithin } from "../core/proc.js";
+import type { JsonValue } from "../core/rpc/index.js";
 import type { FullDaemonCtx } from "./types.js";
 import type { WatchHandle } from "./watch.js";
 

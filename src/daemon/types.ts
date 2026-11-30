@@ -1,7 +1,7 @@
-import type { DatabaseSync } from "../db/sqlite.js";
-import type { DaemonCtx } from "../contracts/index.js";
-import type { HerdrClient } from "../herdr/index.js";
-import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../rpc/index.js";
+import type { DatabaseSync } from "../core/db/sqlite.js";
+import type { DaemonCtx } from "../core/contracts/index.js";
+import type { HerdrClient } from "../orchestration/herdr/index.js";
+import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../core/rpc/index.js";
 import type { Store } from "./store.js";
 import type { Supervisor } from "./supervisor.js";
 

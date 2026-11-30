@@ -1,4 +1,4 @@
-import { UNMAPPED_PEER } from "../contracts/index.js";
+import { UNMAPPED_PEER } from "../core/contracts/index.js";
 import {
   call,
   createRequest,
@@ -6,7 +6,7 @@ import {
   RpcError,
   socketPath,
   type RpcRequest,
-} from "../rpc/index.js";
+} from "../core/rpc/index.js";
 import type { VerbRegistry } from "./types.js";
 
 export const CALLER_LOOKUP_VERB = "caller.lookup";

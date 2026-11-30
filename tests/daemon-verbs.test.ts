@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "bun:test";
-import type { PeerCred, PeerResolver } from "../src/contracts/index.js";
+import type { PeerCred, PeerResolver } from "../src/core/contracts/index.js";
 import {
   clearTestHooks,
   Daemon,
@@ -15,12 +15,12 @@ import {
   Store,
   type PushDoorDeps,
 } from "../src/daemon/index.js";
-import { openDb } from "../src/db/index.js";
-import { DB_FILE } from "../src/db/path.js";
-import { FakeHerdr, Reply, Verb } from "../src/herdr/index.js";
-import { StaticPeerCredProvider } from "../src/identity/peer.js";
-import { call, createRequest, responseIntoResult } from "../src/rpc/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { DB_FILE } from "../src/core/db/path.js";
+import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
+import { StaticPeerCredProvider } from "../src/governance/identity/peer.js";
+import { call, createRequest, responseIntoResult } from "../src/core/rpc/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 function makeResolver(state: { caller: string; pane: string | null }): PeerResolver {
   return {
@@ -185,9 +185,9 @@ describe("daemon/pr_merge & push_door", () => {
     expect(fencePath(".github/workflows/ci.yml")).toBe(true);
     expect(fencePath("README.md")).toBe(false);
 
-    const paths = diffPaths("diff --git a/README.md b/README.md\n+++ b/src/identity/peer.ts\n");
+    const paths = diffPaths("diff --git a/README.md b/README.md\n+++ b/src/governance/identity/peer.ts\n");
     expect(paths).toContain("README.md");
-    expect(paths).toContain("src/identity/peer.ts");
+    expect(paths).toContain("src/governance/identity/peer.ts");
     expect(prTier("low", "low", paths)).toBe("high");
     expect(prTier("low", "medium", ["README.md"])).toBe("medium");
   });
