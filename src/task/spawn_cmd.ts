@@ -250,7 +250,7 @@ export async function spawnPlaced(ctx: Ctx, p: Placed): Promise<WorkerSpawned> {
   ensureWorktree(repo, worktree, branch, p.base);
   blockPush(repo, worktree);
   const target = wrap(() => resolveSpawn(ctx.db, kind));
-  try { await ctx.deps.installHook(target.harness.name, worktree); }
+  try { await ctx.deps.installHook(target.harness.name, worktree, path.dirname(ctx.runsDir)); }
   catch (err) { fail(`cannot install the fence hook: ${message(err)}`); }
   wrap(() => fs.mkdirSync(ctx.runsDir, { recursive: true }));
   const side = (ext: string, data: string) => wrap(() => fs.writeFileSync(path.join(ctx.runsDir, `${name}.${ext}`), data),
