@@ -38,6 +38,15 @@ export function writeAtomic(path: string, bytes: string): void {
 export function excludeFromGit(worktree: string, rel: string): void {
   const gitPath = (args: string[]) =>
     execFileSync("git", ["-C", worktree, "rev-parse", ...args], { encoding: "utf8" }).trim();
+  // A workspace root need not be a git worktree (`quaqua init` never runs `git
+  // init`): with no index there is nothing to ignore and nothing to commit, so
+  // the hook is left where it is instead of failing the start.
+  let inside = "";
+  try {
+    inside = execFileSync("git", ["-C", worktree, "rev-parse", "--is-inside-work-tree"],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch { return; }
+  if (inside !== "true") return;
   const trackedPath = join(worktree, rel);
   const tracked = execFileSync("git", ["-C", worktree, "ls-files", "--", trackedPath], { encoding: "utf8" });
   if (tracked) throw new Error(`refusing to install hook over tracked file: ${trackedPath}`);

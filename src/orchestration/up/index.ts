@@ -56,6 +56,14 @@ async function ensureCos(host: UpHost, launch: CosLaunch, { pane, live }: CosPan
   }
   const driver = Registry.native().get(launch.harness);
   const dialog = driver?.trustsFolderDialog() ?? false;
+  // A resume boots the same argv as a fresh start, so the hook a harness names
+  // in it has to be on disk before either attempt.
+  let hook: string | null;
+  try { hook = await host.prepare(launch.harness); }
+  catch (error) {
+    throw new CliError(1, `quaqua up: the CoS (${launch.harness}) cannot start in pane ${pane}: ${message(error)}`);
+  }
+  const hookNote = hook === null ? "" : ` (${launch.harness} loads its gate from ${hook})`;
   if (recorded !== null) {
     const resume = driver?.resumeArgs(recorded);
     if (resume) {
@@ -82,7 +90,7 @@ async function ensureCos(host: UpHost, launch: CosLaunch, { pane, live }: CosPan
   }
   try { await host.startAgent(COS_ROLE, launch.herdr_kind, pane, launch.agentArgs(), dialog); }
   catch (error) {
-    throw new CliError(1, `herdr agent start ${COS_ROLE} --kind ${launch.herdr_kind} --pane ${pane} failed: ${message(error)}`);
+    throw new CliError(1, `herdr agent start ${COS_ROLE} --kind ${launch.herdr_kind} --pane ${pane} failed: ${message(error)}${hookNote}`);
   }
   host.line(`quaqua up: started a fresh CoS in pane ${pane} (${launch.harness}, ${launch.model} ${launch.effort})`);
   return "fresh";

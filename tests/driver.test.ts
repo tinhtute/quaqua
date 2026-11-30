@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "bun:test";
@@ -84,6 +84,16 @@ it("installs idempotent ignored hooks and keeps Claude's existing settings", () 
   const excluded = readFileSync(join(dir, ".git/info/exclude"), "utf8");
   expect(excluded.match(/^\/\.claude\/settings\.local\.json$/gm)).toHaveLength(1);
   expect(excluded.match(/^\/\.qq\/pi-gate\.ts$/gm)).toHaveLength(1);
+});
+
+it("installs the Pi hook where no git worktree owns the file, and only ignores it inside one", () => {
+  const plain = scratch();
+  const pi = new Pi();
+  expect(pi.launchNeedsHook()).toBe(true);
+  expect(new Claude().launchNeedsHook()).toBe(false);
+  const { path } = pi.installHook(plain, "/g", "all");
+  expect(readFileSync(path, "utf8")).toContain("block: true");
+  expect(existsSync(join(plain, ".git"))).toBe(false);
 });
 
 it("only gives Claude code lookup flags, and only counts assistant usage for Pi", () => {

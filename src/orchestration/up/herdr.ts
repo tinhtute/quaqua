@@ -1,13 +1,15 @@
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { DatabaseSync } from "../../core/db/sqlite.js";
 import { setTimeout } from "node:timers/promises";
 import { CliError, EXIT_UNREACHABLE } from "../../cli/index.js";
-import type { CosLaunch } from "../../governance/config/index.js";
+import { setting, type CosLaunch } from "../../governance/config/index.js";
 import { resolveHerdrEnv, type HerdrEnv } from "../../daemon/service.js";
 import { DB_FILE, openDb, workspaceRoot } from "../../core/db/index.js";
+import { Registry } from "../driver/index.js";
 import { json, object } from "../driver/shared.js";
+import { gateScript } from "../task/gate_hook.js";
 import { Reply } from "../herdr/index.js";
 import { farmOf, loadCosIdentity, type CosIdentity } from "../../governance/identity/index.js";
 import { outputWithin } from "../../core/proc.js";
@@ -68,6 +70,13 @@ export function cosPane(lists: PaneLists, workspace: string, recorded?: CosIdent
   return { pane, live: live(pane) !== null };
 }
 
+/**
+ * `limits.pi_confirm_guard_allow`, the key `spawn_cmd` reads as
+ * `CONFIRM_GUARD_KEY`. Restated instead of imported: that module pulls the CLI
+ * in, and the CLI pulls this one.
+ */
+export const CONFIRM_GUARD_KEY = "limits.pi_confirm_guard_allow";
+
 type Effect<T> = T | Promise<T>;
 export interface UpHost {
   name(): string;
@@ -81,6 +90,8 @@ export interface UpHost {
   createWorkspace(label: string, cwd: string): Effect<Workspace>;
   cosPane(workspace: string, recorded: CosIdentity | null): Effect<CosPane>;
   agentInPane(pane: string): Effect<Agent | null>;
+  /** Install the hook the launch names into the workspace root; null when the harness boots without one. */
+  prepare(harness: string): Effect<string | null>;
   startAgent(name: string, kind: string, pane: string, args: readonly string[], dialog: boolean): Effect<void>;
   focus(pane: string): Effect<void>;
   attach(): Effect<void>;
@@ -117,6 +128,7 @@ export class CliUp implements UpHost {
   constructor(readonly runsDir: string) {}
 
   setRoot(root: string): void { this.root = root; this.resolved = null; }
+
   name(): string { return farmOf(this.root); }
   workspaceRoot(): string { return this.root; }
   insideHerdr(): boolean { return Boolean(process.env.HERDR_ENV?.trim()); }
@@ -247,6 +259,30 @@ export class CliUp implements UpHost {
     return reply?.ok ? agentInPaneJson(reply.body, pane) : null;
   }
 
+  /**
+   * The hook file the CoS launch names (`pi` boots with `-e .qq/pi-gate.ts`, so
+   * it exits when the file is absent), installed the way a worker's is: the
+   * workspace's own gate, the configured confirm-guard allowance. A harness
+   * whose launch names no hook is left alone (`claude` would gain the gate).
+   */
+  prepare(harness: string): string | null {
+    const driver = Registry.native().get(harness);
+    if (!driver?.launchNeedsHook()) return null;
+    const hook = driver.installHook(this.root, gateScript(dirname(this.runsDir)), this.confirmGuardAllow());
+    return hook?.path ?? null;
+  }
+
+  private confirmGuardAllow(): string {
+    const path = join(this.runsDir, DB_FILE);
+    let conn: DatabaseSync;
+    try { conn = openDb(path); }
+    catch (error) { throw new CliError(EXIT_UNREACHABLE, `${path}: ${message(error)}`); }
+    try {
+      let allow: unknown;
+      try { allow = setting(conn, CONFIRM_GUARD_KEY); } catch { allow = undefined; }
+      return typeof allow === "string" ? allow : "all";
+    } finally { conn.close(); }
+  }
   async startAgent(name: string, kind: string, pane: string, args: readonly string[], dialog: boolean): Promise<void> {
     if (await this.agentInPane(pane)) return;
     const reply = await this.herdr(["agent", "start", name, "--kind", kind, "--pane", pane,
@@ -256,7 +292,17 @@ export class CliUp implements UpHost {
       if (dialog) await acceptTrustDialog((args) => this.herdr(args), name, pane);
       if (await this.agentInPane(pane)) return;
     }
-    throw new Error(reply.body.trim());
+    // `agent start` says only that it timed out; the harness's own last words
+    // (a missing extension, a bad flag) are what actually explains the failure.
+    const tail = await this.paneTail(pane);
+    throw new Error(tail ? `${reply.body.trim()}: ${tail}` : reply.body.trim());
+  }
+
+  private async paneTail(pane: string, lines = 12): Promise<string> {
+    const reply = await this.herdr(["pane", "read", pane, "--source", "recent-unwrapped", "--lines", String(lines)])
+      .catch(() => null);
+    if (!reply?.ok) return "";
+    return reply.body.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).slice(-4).join(" | ");
   }
 
   private async verb(args: string[]): Promise<void> {
