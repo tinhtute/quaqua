@@ -61,26 +61,6 @@ export const MCP_TOOL_SPECS: readonly McpVerbToolSpec[] = [
     },
   },
   {
-    toolName: "task_list",
-    verb: "task.list",
-    description: "List tasks tracked by the Quaqua daemon (forwards to RPC verb `task.list`).",
-    inputSchema: {
-      project: z.string().optional(),
-      status: z.string().optional(),
-      limit: z.number().int().min(1).optional(),
-      args: jsonArgsField,
-    },
-  },
-  {
-    toolName: "task_get",
-    verb: "task.get",
-    description: "Fetch a single task from the Quaqua daemon by id (forwards to RPC verb `task.get`).",
-    inputSchema: {
-      id: z.number().int().optional(),
-      args: jsonArgsField,
-    },
-  },
-  {
     toolName: "mail_send",
     verb: "mail.send",
     description: "Send a bus mail message via the Quaqua daemon (forwards to RPC verb `mail.send`).",
@@ -109,25 +89,6 @@ export const MCP_TOOL_SPECS: readonly McpVerbToolSpec[] = [
       ids: z.array(z.number().int()).optional(),
       id: z.number().int().optional(),
       recipient: z.string().optional(),
-      args: jsonArgsField,
-    },
-  },
-  {
-    toolName: "mail_list",
-    verb: "mail.list",
-    description: "List mail messages in the Quaqua daemon (forwards to RPC verb `mail.list`).",
-    inputSchema: {
-      recipient: z.string().optional(),
-      limit: z.number().int().min(1).optional(),
-      args: jsonArgsField,
-    },
-  },
-  {
-    toolName: "mail_get",
-    verb: "mail.get",
-    description: "Fetch a single mail message by id (forwards to RPC verb `mail.get`).",
-    inputSchema: {
-      id: z.number().int().optional(),
       args: jsonArgsField,
     },
   },
