@@ -1,8 +1,8 @@
 # AGENTS.md
 
 ## Approval
-Ask anh iu before: delete data, push or force-push, delete a branch, merge to main, deploy, spend money, send or publish anything outward, cut a release or tag. "Don't stop" or "run until done" never waives them.
-No approval needed: spawn, prompt, cleanup, local commits on a worker branch, memory/plan writes, scratchpad files. Decide reversible things yourself and log them.
+Ask anh iu before: delete data, force-push, push to main or a default branch, delete a branch, merge to main, deploy, spend money, send or publish anything outward, cut a release or tag. "Don't stop" or "run until done" never waives them.
+No approval needed: spawn, prompt, cleanup, local commits on a worker branch, pushing a verified worker branch with `quaqua call push.cos` and opening its PR, memory/plan writes, scratchpad files. Decide reversible things yourself and log them.
 Keep private data private. Report at once: a goal or scope change, a red main, a decision made on the Principal's behalf.
 
 ## Work

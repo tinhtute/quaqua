@@ -100,8 +100,8 @@ if [ -z "$QUAQUA" ] && command -v quaqua >/dev/null 2>&1; then
 elif [ -z "$QUAQUA" ] && [ -n "${CARGO_MANIFEST_DIR:-}" ] \
   && [ -x "$(dirname "$CARGO_MANIFEST_DIR")/../target/debug/quaqua" ]; then
   QUAQUA="$(dirname "$CARGO_MANIFEST_DIR")/../target/debug/quaqua"
-elif [ -z "$QUAQUA" ] && [ -x "$HOME/.cargo/bin/quaqua" ]; then
-  QUAQUA="$HOME/.cargo/bin/quaqua"
+elif [ -z "$QUAQUA" ] && [ -x "$HOME/.bun/bin/quaqua" ]; then
+  QUAQUA="$HOME/.bun/bin/quaqua"
 fi
 if [ -n "$QUAQUA" ] && ! command -v "$QUAQUA" >/dev/null 2>&1 && [ ! -x "$QUAQUA" ]; then
   QUAQUA=""
