@@ -99,17 +99,28 @@ const MAX_REQUEST_BYTES = 1024 * 1024;
 function isSocketListening(sockPath: string, timeoutMs = 300): Promise<boolean> {
   if (!fs.existsSync(sockPath)) return Promise.resolve(false);
   return new Promise((resolve) => {
-    const conn = net.createConnection({ path: sockPath });
+    // Handlers before connect, for the same reason as `call` in core/rpc: a
+    // failed unix connect must arrive as an 'error' event, never as an
+    // uncaught exception that skips the settle path.
+    const conn = new net.Socket();
     let done = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
     const finish = (listening: boolean) => {
       if (done) return;
       done = true;
+      if (deadline !== undefined) clearTimeout(deadline);
       conn.destroy();
       resolve(listening);
     };
-    conn.setTimeout(timeoutMs, () => finish(false));
     conn.once("connect", () => finish(true));
     conn.once("error", () => finish(false));
+    deadline = setTimeout(() => finish(false), timeoutMs);
+    deadline.unref?.();
+    try {
+      conn.connect({ path: sockPath });
+    } catch {
+      finish(false);
+    }
   });
 }
 
