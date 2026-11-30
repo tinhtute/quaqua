@@ -23,9 +23,9 @@ it("matches the managed manifest to the workspace assets", () => {
   for (const [file, mode] of TABLE) {
     if (process.platform === "win32") continue;
     const checkout = statSync(join(root, file)).mode & 0o777;
-    // Git records the executable bit alone, so the checkout's umask decides the
-    // rest; the mode init installs is asserted over a copied workspace below.
-    expect(checkout & 0o111).toBe(mode & 0o111);
+    // Git records the owner executable bit alone, so the checkout's umask decides
+    // the rest; the mode init installs is asserted over a copied workspace below.
+    expect((checkout & 0o100) !== 0).toBe((mode & 0o100) !== 0);
     expect(checkout & 0o600).toBe(0o600);
   }
 });
