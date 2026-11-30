@@ -1,13 +1,13 @@
 import path from "node:path";
-import type { DatabaseSync } from "../db/sqlite.js";
-import { openDb } from "../db/index.js";
-import { DB_FILE } from "../db/path.js";
-import { FAILURE_SOURCE, IDEA_SOURCE, fileOnce, shippedSources } from "../source/index.js";
-import type { NewProposal } from "../backlog/index.js";
-import { dateHour } from "../auditor/clock.js";
-import { PiSupervisorAgent } from "../supervisor/agent.js";
-import { defaultArchRules, defaultStaticChecks, ExecScorer, runSensors, SCORE_JOB, scoreNewRuns } from "../supervisor/job.js";
-import { loadOrDefault, rubricsPath } from "../supervisor/rubric.js";
+import type { DatabaseSync } from "../core/db/sqlite.js";
+import { openDb } from "../core/db/index.js";
+import { DB_FILE } from "../core/db/path.js";
+import { FAILURE_SOURCE, IDEA_SOURCE, fileOnce, shippedSources } from "../workspace/source/index.js";
+import type { NewProposal } from "../workspace/backlog/index.js";
+import { dateHour } from "../monitoring/auditor/clock.js";
+import { PiSupervisorAgent } from "../monitoring/supervisor/agent.js";
+import { defaultArchRules, defaultStaticChecks, ExecScorer, runSensors, SCORE_JOB, scoreNewRuns } from "../monitoring/supervisor/job.js";
+import { loadOrDefault, rubricsPath } from "../monitoring/supervisor/rubric.js";
 import type { WatchHandle } from "./watch.js";
 
 export const SENSORS_JOB = "supervisor.sensors";

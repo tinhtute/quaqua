@@ -2,12 +2,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { refusals } from "../src/authority/policy.js";
+import { refusals } from "../src/governance/authority/policy.js";
 import type { FullDaemonCtx } from "../src/daemon/types.js";
-import { openDb } from "../src/db/index.js";
-import { INTEG_CHECK_CMD, mergeVerb, resolveCheck, run } from "../src/merge/index.js";
-import { IDLE_SETTING, read, readWith, render, statusCommand } from "../src/status/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { INTEG_CHECK_CMD, mergeVerb, resolveCheck, run } from "../src/orchestration/merge/index.js";
+import { IDLE_SETTING, read, readWith, render, statusCommand } from "../src/monitoring/status/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 let ws: TestWorkspace;
 

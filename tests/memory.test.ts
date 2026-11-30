@@ -3,14 +3,14 @@ import net from "node:net";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { Registry } from "../src/cli/index.js";
-import { openDb } from "../src/db/index.js";
+import { openDb } from "../src/core/db/index.js";
 import {
   batchDecision, checkText, drift, inboxAs, INSTALL, isDispatch, journal, memoryCmdWith,
   preDecision, recordSession, renderStanding, RULES_CAP, scanSecrets, screenLine, sessionStart, threat,
-} from "../src/memory/index.js";
-import { compute, NOW_CAP, renderBlock } from "../src/memory/situation.js";
-import { okResponse, parseRequestLine, socketPath, type RpcRequest } from "../src/rpc/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+} from "../src/governance/memory/index.js";
+import { compute, NOW_CAP, renderBlock } from "../src/governance/memory/situation.js";
+import { okResponse, parseRequestLine, socketPath, type RpcRequest } from "../src/core/rpc/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 let ws: TestWorkspace;
 

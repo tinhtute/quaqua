@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "../db/sqlite.js";
-import { openDb } from "../db/index.js";
-import { DB_FILE } from "../db/path.js";
-import { outputWithin, ProcTimeoutError, type ProcOutput } from "../proc.js";
-import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../rpc/index.js";
+import type { DatabaseSync } from "../core/db/sqlite.js";
+import { openDb } from "../core/db/index.js";
+import { DB_FILE } from "../core/db/path.js";
+import { outputWithin, ProcTimeoutError, type ProcOutput } from "../core/proc.js";
+import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../core/rpc/index.js";
 import { identified, isCos } from "./caller.js";
 import { defaultRepoKey, type Tier } from "./grant.js";
 import type { FullDaemonCtx, VerbRegistry } from "./types.js";
@@ -16,10 +16,15 @@ const GH_LIMIT_MS = 60_000;
 
 /** Paths whose change makes a PR tier high whatever the grant (R13). */
 const FENCE_PREFIXES: readonly string[] = [
+  "src/governance/authority/",
+  "src/governance/identity/",
+  "src/orchestration/merge/",
+  "src/daemon/",
+  "src/core/db/sql/",
+  // Keep pre-reorganization paths fenced for PRs branched before the src/ grouping refactor.
   "src/authority/",
   "src/identity/",
   "src/merge/",
-  "src/daemon/",
   "src/db/sql/",
   "templates/workspace/scripts/hooks/",
   "templates/workspace/.claude/",
@@ -29,6 +34,7 @@ const FENCE_PREFIXES: readonly string[] = [
 const FENCE_FILES: readonly string[] = [
   ".claude/settings.json",
   "templates/workspace/AGENTS.md",
+  "src/orchestration/driver/claude.ts",
   "src/driver/claude.ts",
 ];
 

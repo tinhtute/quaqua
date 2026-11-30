@@ -1,6 +1,6 @@
 import fs from "node:fs";
-import type { DatabaseSync } from "../db/sqlite.js";
-import { outputWithin } from "../proc.js";
+import type { DatabaseSync } from "../core/db/sqlite.js";
+import { outputWithin } from "../core/proc.js";
 import {
   BAD_REQUEST,
   call,
@@ -10,7 +10,7 @@ import {
   socketPath,
   type JsonValue,
   type RpcRequest,
-} from "../rpc/index.js";
+} from "../core/rpc/index.js";
 import { identified, isCos } from "./caller.js";
 import type { Tier } from "./grant.js";
 import { effectiveContextTierFromDb } from "./pr_merge.js";

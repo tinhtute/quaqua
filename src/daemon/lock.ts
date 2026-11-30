@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { FileLockHandle, FileLockProvider } from "../contracts/index.js";
+import type { FileLockHandle, FileLockProvider } from "../core/contracts/index.js";
 
 export type { FileLockHandle, FileLockProvider };
 

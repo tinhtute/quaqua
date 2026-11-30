@@ -3,13 +3,13 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "bun:test";
 import { CliError } from "../src/cli/index.js";
-import { cosLaunch, seed } from "../src/config/index.js";
+import { cosLaunch, seed } from "../src/governance/config/index.js";
 import { Service } from "../src/daemon/service.js";
-import { openDb } from "../src/db/index.js";
-import { farmOf } from "../src/identity/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
-import { CliUp, agentInPaneJson, cosPane, up, upCmd, type UpHost } from "../src/up/index.js";
-import { ServiceHost, ensureAnswers, waitBudget, type DaemonHost, type Ping } from "../src/up/daemon.js";
+import { openDb } from "../src/core/db/index.js";
+import { farmOf } from "../src/governance/identity/index.js";
+import { TestWorkspace } from "./testkit/index.js";
+import { CliUp, agentInPaneJson, cosPane, up, upCmd, type UpHost } from "../src/orchestration/up/index.js";
+import { ServiceHost, ensureAnswers, waitBudget, type DaemonHost, type Ping } from "../src/orchestration/up/daemon.js";
 
 function hosts() {
   const launch = {
