@@ -1,7 +1,9 @@
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CliError, type CliEnv, type Install } from "../cli/index.js";
-import { readEntries } from "./parse.js";
+import { readEntries, readSessionEntries, type Entry, type SessionMessagesReader } from "./parse.js";
+
+export { entryFrom, entryFromSessionMessage, readEntries, readSessionEntries } from "./parse.js";
 
 export const DEFAULT_LAST = 10;
 const HELP = "transcripts tail --session <id|path> [--last N] [--projects DIR]";
@@ -53,13 +55,31 @@ export function resolveSession(arg: string, root: string): string | null {
   return null;
 }
 
-export async function tail(session: string, last: number, projects?: string | null): Promise<string> {
+function formatPrompts(entries: readonly Entry[], last: number): string {
+  const prompts = entries.filter((entry) => entry.role === "user" && !entry.sidechain);
+  return prompts.slice(Math.max(0, prompts.length - last))
+    .map((entry) => entry.text.trim().replace(/\s+/gu, " ")).join("\n");
+}
+
+export async function tail(
+  session: string,
+  last: number,
+  projects?: string | null,
+  sdkReader?: SessionMessagesReader,
+): Promise<string> {
+  const isDirectPath = session.includes("/") || session.endsWith(".jsonl") || isFile(session);
+  if (!isDirectPath && !projects) {
+    try {
+      const entries = await readSessionEntries(session, { reader: sdkReader });
+      if (entries.length > 0) return formatPrompts(entries, last);
+    } catch {
+      // Fall back to direct JSONL lookup under ~/.claude/projects.
+    }
+  }
   const path = resolveSession(session, projectsRoot(projects));
   if (!path) throw new CliError(1, `transcripts tail: unknown session ${session}`);
   const scan = await readEntries(path).catch((error: Error) => {
     throw new CliError(1, `transcripts tail: reading ${path}: ${error.message}`);
   });
-  const prompts = scan.entries.filter((entry) => entry.role === "user" && !entry.sidechain);
-  return prompts.slice(Math.max(0, prompts.length - last))
-    .map((entry) => entry.text.trim().replace(/\s+/gu, " ")).join("\n");
+  return formatPrompts(scan.entries, last);
 }

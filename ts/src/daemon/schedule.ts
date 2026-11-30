@@ -5,7 +5,7 @@ import { DB_FILE } from "../db/path.js";
 import { FAILURE_SOURCE, IDEA_SOURCE, fileOnce, shippedSources } from "../source/index.js";
 import type { NewProposal } from "../backlog/index.js";
 import { dateHour } from "../auditor/clock.js";
-import { TemplateAgent } from "../supervisor/agent.js";
+import { PiSupervisorAgent } from "../supervisor/agent.js";
 import { defaultArchRules, defaultStaticChecks, ExecScorer, runSensors, SCORE_JOB, scoreNewRuns } from "../supervisor/job.js";
 import { loadOrDefault, rubricsPath } from "../supervisor/rubric.js";
 import type { WatchHandle } from "./watch.js";
@@ -224,7 +224,7 @@ function defaultJobs(runsDir: string, db: DatabaseSync, signal?: AbortSignal): S
     sources: shippedSources(root),
     scorer: configuredScorer(db),
     scoreNewRuns: (db, scorer, nowMs) =>
-      scoreNewRuns(db, loadOrDefault(rubricsPath(runsDir)), new ExecScorer(scorer.program), new TemplateAgent(), nowMs, signal),
+      scoreNewRuns(db, loadOrDefault(rubricsPath(runsDir)), new ExecScorer(scorer.program), new PiSupervisorAgent(), nowMs, signal),
     runSensors: (db, nowMs) =>
       runSensors(db, {
         root, auditor: { dryRun: true, runsDir, out: path.join(root, "reports", "sensors", `audit-${dateHour(new Date(nowMs))}.md`) },

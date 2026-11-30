@@ -7,7 +7,7 @@ import { outputWithin } from "../proc.js";
 import { writeAtomic } from "../skills/index.js";
 import { ack, apply, findingId, isReportOnly, storePath } from "./ack.js";
 import { dateHour, dateMinute, nowSec } from "./clock.js";
-import { headlessCommand } from "./headless.js";
+import { headlessCommand, runHeadlessClaude, type HeadlessQueryFn } from "./headless.js";
 import { runDeterministicPrechecks } from "./precheck.js";
 import { PROMPT_TEMPLATE } from "./prompt.js";
 
@@ -23,6 +23,7 @@ export interface AuditorRunOptions {
   repo?: string;
   runsDir?: string;
   exec?: string;
+  queryFn?: HeadlessQueryFn;
 }
 
 const usage = (msg: string) => new CliError(2, `${msg}\n${USAGE}`);
@@ -130,9 +131,25 @@ export async function runAuditor(opts: AuditorRunOptions): Promise<string> {
   let target: ReturnType<typeof resolveTarget>;
   try { target = resolveTarget(root, opts); } catch (err) { throw fail(why(err)); }
   if (target.harness !== "claude" && target.harness !== "pi") throw fail(`no driver for harness '${target.harness}'`);
+  const prompt = PROMPT_TEMPLATE.replace("__PRECHECK__", () => visible.join("\n") || "- none");
+  if (target.harness === "claude" && opts.exec === undefined) {
+    try {
+      const report = await runHeadlessClaude({
+        prompt,
+        model: target.model,
+        effort: target.effort,
+        cwd: root,
+        queryFn: opts.queryFn,
+      });
+      writeReport(out, report);
+      return out;
+    } catch (err) {
+      throw fail(why(err));
+    }
+  }
   const model = target.model.startsWith("claude-") ? target.model : `claude-${target.model.replaceAll(".", "-")}`;
   const launch = ["--model", model, ...(target.effort !== undefined ? ["--effort", target.effort] : [])];
-  const headless = headlessCommand(target.harness, launch, PROMPT_TEMPLATE.replace("__PRECHECK__", () => visible.join("\n") || "- none"));
+  const headless = headlessCommand(target.harness, launch, prompt);
   if (!headless) throw fail(`no headless form for harness '${target.harness}'`);
   const program = opts.exec ?? headless.program;
   let output: Awaited<ReturnType<typeof outputWithin>>;

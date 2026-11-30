@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { z } from "zod";
 
 export const SOCKET_FILE = "qq.sock";
 
@@ -97,18 +98,36 @@ export function serializeRequest(req: RpcRequest): string {
   return JSON.stringify(wire) + "\n";
 }
 
+export const RpcErrorDataSchema = z.object({
+  code: z.string(),
+  message: z.string(),
+});
+
+export const RpcWireRequestSchema = z.object({
+  verb: z.string(),
+  args: z.unknown().optional(),
+  caller: z.unknown().optional(),
+});
+
+export const RpcWireResponseSchema = z.object({
+  ok: z.boolean(),
+  result: z.unknown().optional(),
+  error: RpcErrorDataSchema.optional(),
+});
+
 /**
  * Parse a wire request line, always ignoring/stripping daemon-only fields.
  */
 export function parseRequestLine(line: string): RpcRequest {
-  const parsed = JSON.parse(line) as Record<string, unknown>;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || typeof parsed.verb !== "string") {
+  const raw = JSON.parse(line);
+  const parsed = RpcWireRequestSchema.safeParse(raw);
+  if (!parsed.success) {
     throw new RpcError(BAD_REQUEST, "request must be an object with a string 'verb'");
   }
   return {
-    verb: parsed.verb,
-    args: (parsed.args as JsonValue | undefined) ?? null,
-    caller: typeof parsed.caller === "string" ? parsed.caller : null,
+    verb: parsed.data.verb,
+    args: (parsed.data.args as JsonValue | undefined) ?? null,
+    caller: typeof parsed.data.caller === "string" ? parsed.data.caller : null,
     caller_pane: null,
     caller_principal: false,
   };

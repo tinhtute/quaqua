@@ -34,6 +34,7 @@ import {
 import { installInit } from "../init/index.js";
 import { install as installKb, prepareCodeLookup } from "../kb/index.js";
 import { installMemory } from "../memory/index.js";
+import { installMcp } from "../mcp/index.js";
 import {
   INSTALL as installMerge,
   protectedInteg,
@@ -323,6 +324,7 @@ export function assemble(env: CliEnv, herdr: HerdrClient = new CliHerdr()): {
   for (const install of MODULES) {
     install(registry, daemon);
   }
+  installMcp(registry, daemon);
   return { registry, daemon };
 }
 

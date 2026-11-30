@@ -2,7 +2,7 @@ import path from "node:path";
 import { CliError, type CliEnv, type Install } from "../cli/index.js";
 import { openDb } from "../db/index.js";
 import { DB_FILE } from "../db/path.js";
-import { TemplateAgent } from "./agent.js";
+import { PiSupervisorAgent } from "./agent.js";
 import { ExecScorer, scoreRuns } from "./job.js";
 import { loadOrDefault, rubricsPath } from "./rubric.js";
 
@@ -36,7 +36,7 @@ export async function supervisorCmd(env: CliEnv, args: readonly string[]): Promi
   try {
     const set = loadOrDefault(rubrics ?? rubricsPath(env.runsDir));
     db = openDb(path.join(env.runsDir, DB_FILE));
-    const report = await scoreRuns(db, set, new ExecScorer(scorer), new TemplateAgent(), Date.now());
+    const report = await scoreRuns(db, set, new ExecScorer(scorer), new PiSupervisorAgent(), Date.now());
     return [`scored ${report.scored} low ${report.low} proposals [${report.proposals.join(", ")}]`,
       ...report.errors.map(e => `error: ${e}`)].join("\n");
   } catch (err) { throw new CliError(1, err instanceof Error ? err.message : String(err)); }

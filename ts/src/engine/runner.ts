@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { ActivityError, decodeActivityResult, type Activity, type ActivityRequest } from "./activity.js";
 import type { RunnerClock } from "./clock.js";
 import { EventRecord, JournalError, SnapshotRecord, type Journal } from "./journal.js";
@@ -66,23 +67,34 @@ type FieldValue<F> =
   F extends "boolean" ? boolean :
   F extends "optionalString" ? string | null : unknown;
 
+const FIELD_SCHEMAS: Record<Field, z.ZodType> = {
+  string: z.string(),
+  uint: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  int: z.number().int().min(-2_147_483_648).max(2_147_483_647),
+  boolean: z.boolean(),
+  optionalString: z.string().nullable().optional().transform((v) => v ?? null),
+  json: z.unknown().refine((v) => v !== undefined, "missing json field"),
+};
+
 function payload<T extends Record<string, Field>>(
   rec: EventRecord, schema: T,
 ): { [K in keyof T]: FieldValue<T[K]> } {
-  const object = parse(rec.payload_json);
-  if (object === null || typeof object !== "object" || Array.isArray(object)) {
+  const raw = parse(rec.payload_json);
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw serialization(rec.kind + " payload must be an object");
   }
-  const result: Record<string, unknown> = {};
+  const shape: Record<string, z.ZodType> = {};
   for (const [key, field] of Object.entries(schema)) {
-    const value = Object.hasOwn(object, key) ? (object as Record<string, unknown>)[key] : undefined;
-    const valid = field === "json" ? value !== undefined
-      : field === "optionalString" ? value == null || typeof value === "string"
-      : field === "uint" ? typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-      : field === "int" ? typeof value === "number" && Number.isInteger(value) && value === (value | 0)
-      : typeof value === field;
-    if (!valid) throw serialization(rec.kind + " payload has invalid " + key);
-    result[key] = value ?? null;
+    shape[key] = FIELD_SCHEMAS[field];
+  }
+  const parsed = z.object(shape).safeParse(raw);
+  if (!parsed.success) {
+    const firstKey = parsed.error.issues[0]?.path[0];
+    throw serialization(rec.kind + " payload has invalid " + String(firstKey ?? "payload"));
+  }
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(schema)) {
+    result[key] = parsed.data[key] ?? null;
   }
   return result as { [K in keyof T]: FieldValue<T[K]> };
 }

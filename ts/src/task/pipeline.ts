@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { ActivityRequest, ActivityResult, StepDecision, Workflow, WorkflowContext, WorkflowEvent } from "../engine/index.js";
 import { isNoChanges, PASSING_LEVELS, reportField, stringField, verifiedLineAsk } from "./worker_flow.js";
 
@@ -31,27 +32,40 @@ export interface PipelineInput {
   timeout_ms: number;
 }
 
-function unsigned(value: unknown, max = Number.MAX_SAFE_INTEGER): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= max;
-}
-
 const required = ["task", "builder_kind", "reviewer_kind", "brief", "repo", "branch", "integ", "runs_dir"] as const;
+const requiredSet = new Set<string>(required);
+
+export const PipelineInputSchema = z.object({
+  task: z.string(),
+  builder_kind: z.string(),
+  reviewer_kind: z.string(),
+  brief: z.string(),
+  repo: z.string(),
+  branch: z.string(),
+  integ: z.string(),
+  runs_dir: z.string(),
+  pane: z.string().default(""),
+  project_id: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).nullable().default(null),
+  task_id: z.number().int().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER).nullable().default(null),
+  check: z.string().nullable().default(null),
+  plan: z.boolean().default(false),
+  max_rounds: z.number().int().min(0).max(0xffffffff).default(2),
+  timeout_ms: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(14_400_000),
+});
 
 export function pipelineInput(value: unknown): PipelineInput {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("expected pipeline input object");
-  const obj = value as Record<string, unknown>;
-  const strings = Object.fromEntries(required.map((key) => {
-    const val = obj[key];
-    if (typeof val !== "string") throw new Error(`missing string argument '${key}'`);
-    return [key, val];
-  })) as Pick<PipelineInput, typeof required[number]>;
-  const { pane = "", project_id = null, task_id = null, check = null, plan = false,
-    max_rounds = 2, timeout_ms = 14_400_000 } = obj;
-  if (typeof pane !== "string" || typeof plan !== "boolean" || (check !== null && typeof check !== "string") ||
-      (project_id !== null && (typeof project_id !== "number" || !Number.isSafeInteger(project_id))) ||
-      (task_id !== null && (typeof task_id !== "number" || !Number.isSafeInteger(task_id))) ||
-      !unsigned(max_rounds, 0xffffffff) || !unsigned(timeout_ms)) throw new Error("invalid pipeline options");
-  return { ...strings, pane, project_id, task_id, check, plan, max_rounds, timeout_ms };
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("expected pipeline input object");
+  }
+  const parsed = PipelineInputSchema.safeParse(value);
+  if (!parsed.success) {
+    const key = parsed.error.issues[0]?.path[0];
+    if (typeof key === "string" && requiredSet.has(key)) {
+      throw new Error(`missing string argument '${key}'`);
+    }
+    throw new Error("invalid pipeline options");
+  }
+  return parsed.data;
 }
 
 type Stage = "armed" | "plan" | "build" | "spawn_review" | "review" | "fix" | "gate" | "merge" | "blocked";
@@ -378,7 +392,8 @@ export class PipelineFlow implements Workflow<PipelineState, PipelineOutput, Pip
           if (event.name === "start" && s.stage === "armed") return s.input.plan ? enterPlan(s) : enterBuild(s);
           if (event.name === "resume") {
             const payload = event.payload as { rounds?: unknown } | null | undefined;
-            if (unsigned(payload?.rounds)) s.input.max_rounds = Math.min(0xffffffff, Math.max(1, payload.rounds));
+            const rounds = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).safeParse(payload?.rounds);
+            if (rounds.success) s.input.max_rounds = Math.min(0xffffffff, Math.max(1, rounds.data));
             if (s.stage === "blocked") return reopen(s, ctx, this.contract);
           }
           if (event.name === "cancel") return done("cancelled", s);

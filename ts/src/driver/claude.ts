@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import type { Options as ClaudeSdkOptions } from "@anthropic-ai/claude-agent-sdk";
 import { HarnessDriver, type Hook } from "./base.js";
 import { excludeFromGit, object, readOptional, writeAtomic } from "./shared.js";
 
@@ -10,15 +11,76 @@ const GATE_MATCHER =
   "|^mcp__claude_ai_Claude_Data__share_(connector|live_queries)$" +
   "|^mcp__claude_ai_(Asana|Atlassian|Box|Canva|Gmail|Google_Calendar|Google_Docs|Google_Drive|Google_Sheets|Google_Slides|Higgsfield|HubSpot|Intercom|Linear|Notion|Slack|monday_com)__.*(send|post|reply|publish|share|invite|comment|message|upload|generate)";
 
+const SDK_EFFORT_LEVELS = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+export interface ClaudeSdkConfig {
+  model: string;
+  effort?: string | null;
+  cwd?: string;
+  resume?: string;
+  allowedTools?: string[];
+  disallowedTools?: string[];
+  permissionMode?: ClaudeSdkOptions["permissionMode"];
+  settingSources?: ClaudeSdkOptions["settingSources"];
+  persistSession?: boolean;
+  executable?: string;
+  abortController?: AbortController;
+  env?: Record<string, string | undefined>;
+}
+
+/**
+ * Builds an environment map for `@anthropic-ai/claude-agent-sdk` that preserves
+ * local `claude` CLI login (subscription OAuth) and never requires `ANTHROPIC_API_KEY`.
+ */
+export function localClaudeCliEnv(
+  baseEnv: Record<string, string | undefined> = process.env,
+): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...baseEnv };
+  if (typeof env.ANTHROPIC_API_KEY === "string" && env.ANTHROPIC_API_KEY.trim() === "") {
+    delete env.ANTHROPIC_API_KEY;
+  }
+  return env;
+}
+
 export class Claude extends HarnessDriver {
   harness(): string { return "claude"; }
   herdrKind(): string { return "claude"; }
   override errorShape(): "claude" { return "claude"; }
   override trustsFolderDialog(): boolean { return true; }
+
+  normalizeModel(model: string): string {
+    return model.startsWith("claude-") ? model : `claude-${model.replaceAll(".", "-")}`;
+  }
+
   launchArgs(model: string, effort?: string | null): string[] {
-    const id = model.startsWith("claude-") ? model : `claude-${model.replaceAll(".", "-")}`;
+    const id = this.normalizeModel(model);
     return ["--model", id, ...(effort == null ? [] : ["--effort", effort])];
   }
+
+  /**
+   * Builds `@anthropic-ai/claude-agent-sdk` query options using the local `claude` CLI
+   * authentication (subscription login) without requiring `ANTHROPIC_API_KEY`.
+   */
+  sdkOptions(config: ClaudeSdkConfig): ClaudeSdkOptions {
+    const opts: ClaudeSdkOptions = {
+      model: this.normalizeModel(config.model),
+      env: localClaudeCliEnv(config.env),
+    };
+    if (config.effort && SDK_EFFORT_LEVELS.has(config.effort)) {
+      opts.effort = config.effort as ClaudeSdkOptions["effort"];
+    }
+    if (config.cwd !== undefined) opts.cwd = config.cwd;
+    if (config.resume !== undefined) opts.resume = config.resume;
+    if (config.allowedTools !== undefined) opts.allowedTools = config.allowedTools;
+    if (config.disallowedTools !== undefined) opts.disallowedTools = config.disallowedTools;
+    if (config.permissionMode !== undefined) opts.permissionMode = config.permissionMode;
+    if (config.settingSources !== undefined) opts.settingSources = config.settingSources;
+    if (config.persistSession !== undefined) opts.persistSession = config.persistSession;
+    if (config.executable !== undefined) opts.pathToClaudeCodeExecutable = config.executable;
+    if (config.abortController !== undefined) opts.abortController = config.abortController;
+    return opts;
+  }
+
   override resumeArgs(session: string): string[] { return ["--resume", session]; }
   override installHook(worktree: string, gate: string): Hook {
     const path = join(worktree, HOOK_REL);
