@@ -10,6 +10,7 @@ import { FakeHerdr, Reply, Verb } from "../src/herdr/index.js";
 import { TestWorkspace } from "../src/testkit/index.js";
 import { checkReviewModel, runLead, runWorker, workerSpawnAs, workerSpawnWith, type Ctx } from "../src/task/spawn_cmd.js";
 import { liveHarness, spawnWith, type SpawnSpec } from "../src/task/spawn.js";
+import { LOOKUP_HOME_GRACE_MS, sweepLookupHomes } from "../src/task/lookup.js";
 
 const fixture = fs.readFileSync(new URL("./fixtures/team.toml", import.meta.url), "utf8");
 let ws: TestWorkspace, db: DatabaseSync, herdr: FakeHerdr, ctx: Ctx, repo: string;
@@ -273,6 +274,27 @@ describe("shared spawn path", () => {
     ]);
     expect(start.mock.calls[0]?.[4]).toContain("--lookup");
     expect(start.mock.calls[2]?.[4]).not.toContain("--lookup");
+  });
+  it("holds a reused lookup home so a sweep cannot take it mid-spawn", async () => {
+    const id = project();
+    const lookup = path.join(ctx.runsDir, "lookup", "ni-again");
+    // A worker that ended without cleanup left its home behind: the directory survives with an
+    // aged mtime, and preparing it again only rewrites mcp.json inside it, which does not bump
+    // the directory. Between that rewrite and the agent row, the name is not open yet.
+    fs.mkdirSync(lookup, { recursive: true });
+    fs.writeFileSync(path.join(lookup, "mcp.json"), "{}");
+    const old = new Date(Date.now() - LOOKUP_HOME_GRACE_MS * 2);
+    fs.utimesSync(lookup, old, old);
+    vi.spyOn(ctx.deps, "codeLookupArgs").mockImplementation((_driver, _root, home) => {
+      fs.writeFileSync(path.join(home, "mcp.json"), '{"mcpServers":{"code-lookup":{}}}');
+      return ["--lookup"];
+    });
+    await spawnWith(db, herdr, ctx.deps, { ...spec("ni-again", herdr.seedPane("workers")), projectId: id }, 1, ready);
+    // Simulate the window before the agent row exists: the name is not open, so only the home's
+    // own age decides, and a sweep must not treat a home being prepared as abandoned.
+    db.prepare("UPDATE agent SET ended_ms = 1 WHERE name = 'ni-again'").run();
+    expect(sweepLookupHomes(db)).toEqual({ removed: [], errors: [] });
+    expect(fs.existsSync(lookup)).toBe(true);
   });
   it("journals lookup misses separately without failing start", async () => {
     const lookup = vi.spyOn(ctx.deps, "codeLookupArgs").mockImplementation(() => { throw new Error("setup failed"); });
