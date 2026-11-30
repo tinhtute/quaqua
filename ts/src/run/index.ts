@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import type { Install } from "../cli/index.js";
 import { runCommand } from "./show.js";
 

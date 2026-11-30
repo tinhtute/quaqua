@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import type { DaemonHost } from "../contracts/index.js";
 import { strArg } from "../daemon/types.js";
 import type { HerdrClient } from "../herdr/index.js";

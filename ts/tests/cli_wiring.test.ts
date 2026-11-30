@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "bun:test";
 import { assemble, MODULES } from "../src/cli/modules.js";
 import { Daemon } from "../src/daemon/index.js";
 import { openDb } from "../src/db/index.js";
 import { FakeHerdr } from "../src/herdr/fake.js";
 import { StaticPeerCredProvider } from "../src/identity/peer.js";
 import {
+  BUN_INTEG_CHECK_CMD,
+  BUN_SUBDIR_INTEG_CHECK_CMD,
   INTEG_CHECK_CMD,
   resolveCheck,
   TS_INTEG_CHECK_CMD,
@@ -80,7 +82,16 @@ describe("Wave 3 CLI wiring", () => {
     expect(daemon.runsDir()).toBe(ws.runsDir());
   });
 
-  it("defaults merge.check to npm ci && npm test for TypeScript repos", async () => {
+  it("defaults merge.check to Bun or npm commands for TypeScript repos", async () => {
+    const rootBun = freshDir("qq-merge-root-bun-");
+    fs.writeFileSync(path.join(rootBun, "bun.lock"), "{}\n");
+    expect(await resolveCheck(undefined, "feat-integ", rootBun)).toBe(BUN_INTEG_CHECK_CMD);
+
+    const subdirBun = freshDir("qq-merge-subdir-bun-");
+    fs.mkdirSync(path.join(subdirBun, "ts"));
+    fs.writeFileSync(path.join(subdirBun, "ts", "bun.lock"), "{}\n");
+    expect(await resolveCheck(undefined, "feat-integ", subdirBun)).toBe(BUN_SUBDIR_INTEG_CHECK_CMD);
+
     const rootTs = freshDir("qq-merge-root-ts-");
     fs.writeFileSync(path.join(rootTs, "package-lock.json"), "{}\n");
     expect(await resolveCheck(undefined, "feat-integ", rootTs)).toBe(TS_INTEG_CHECK_CMD);

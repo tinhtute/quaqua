@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../src/db/sqlite.js";
 import { Worker } from "node:worker_threads";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { seed } from "../src/config/index.js";
 import type { DaemonCtx, VerbHandler } from "../src/contracts/index.js";
 import { openDb } from "../src/db/index.js";

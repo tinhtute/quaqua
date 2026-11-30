@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { setTimeout } from "node:timers/promises";
 import { harness, resolveSpawn, type Harness } from "../config/index.js";
 import { JOURNAL_SCHEMA_SQL } from "../engine/journal_sqlite.js";

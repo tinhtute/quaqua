@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { checkSpawn, refuse, resolve } from "../authority/policy.js";
 import { resolveSpawn } from "../config/store.js";
 import type { Daemon } from "../daemon/index.js";

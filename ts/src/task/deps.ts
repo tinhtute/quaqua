@@ -1,5 +1,5 @@
 import type { Harness } from "../config/index.js";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import type { HerdrClient } from "../herdr/index.js";
 
 export type ErrorShape = "claude" | "pi" | "agy" | "opencode";

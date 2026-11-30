@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { harness, resolveSpawn, roster } from "../config/index.js";
 import { openDb } from "../db/index.js";
 import { Registry, type HarnessDriver } from "../driver/index.js";

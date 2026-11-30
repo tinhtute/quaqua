@@ -1,4 +1,4 @@
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "../db/sqlite.js";
 
 export const JOURNAL_STREAM = "authority:refusals";
 export const REFUSAL_KIND = "refusal";

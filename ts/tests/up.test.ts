@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { CliError } from "../src/cli/index.js";
 import { cosLaunch, seed } from "../src/config/index.js";
 import { Service } from "../src/daemon/service.js";

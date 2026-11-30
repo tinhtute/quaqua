@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { CliError, EXIT_UNREACHABLE, EXIT_USAGE, type CliEnv, type Install } from "../cli/index.js";
 import { COS_ROLE, cosLaunch, type CosLaunch } from "../config/index.js";
 import { Registry } from "../driver/index.js";

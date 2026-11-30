@@ -1,6 +1,6 @@
 import { unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { init, resolveSpawn, Seeded } from "../src/config/index.js";
 import { openDb } from "../src/db/index.js";
 import { run } from "../src/init/index.js";

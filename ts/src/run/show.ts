@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { CliError, type CliEnv } from "../cli/index.js";
 import { DB_FILE, openDb } from "../db/index.js";
 

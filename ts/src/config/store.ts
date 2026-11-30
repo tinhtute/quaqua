@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "../db/sqlite.js";
 import { DB_FILE } from "../db/path.js";
 import type { JsonValue } from "../rpc/index.js";
 import {

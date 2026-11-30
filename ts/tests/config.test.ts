@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, relative } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../src/db/sqlite.js";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { stubEnv, unstubAllEnvs } from "./helpers.js";
 import { Registry } from "../src/cli/index.js";
 import * as config from "../src/config/index.js";
 import type { DaemonCtx, DaemonHost, VerbHandler } from "../src/contracts/index.js";
@@ -21,12 +22,12 @@ let db: DatabaseSync;
 beforeEach(() => {
   ws = new TestWorkspace("config");
   db = openDb(ws.dbPath());
-  vi.stubEnv("QUAQUA_PROFILE", undefined);
+  stubEnv("QUAQUA_PROFILE", undefined);
 });
 afterEach(() => {
   db.close();
   ws.cleanup();
-  vi.unstubAllEnvs();
+  unstubAllEnvs();
 });
 
 describe("config", () => {
@@ -142,13 +143,13 @@ describe("config", () => {
     expect(config.kind(db, "ni")?.model).toBe("opus-5.5");
     config.setConfig(db, "profile", "fast");
     expect(config.resolveSpawn(db, "ni")).toMatchObject({ model: "haiku-5.5", effort: "low" });
-    vi.stubEnv("QUAQUA_PROFILE", " alt ");
+    stubEnv("QUAQUA_PROFILE", " alt ");
     expect(config.kind(db, "ni")?.model).toBe("sonnet-5.5");
     expect(config.execRoster(db, "alt")).toContain("sonnet-5.5");
     expect(config.execRoster(db)).toContain("haiku-5.5");
     expect(config.getConfig(db, "kind.ni.model")).toBe("opus-5.5");
     expect(() => config.setConfig(db, "profile", "missing")).toThrow("unknown profile 'missing'");
-    vi.stubEnv("QUAQUA_PROFILE", undefined);
+    stubEnv("QUAQUA_PROFILE", undefined);
     config.setConfig(db, "profile", "none");
     expect(config.kind(db, "ni")?.model).toBe("opus-5.5");
     expect(snapshot(db, ["agent", "run"])).toEqual(live);
@@ -273,7 +274,7 @@ describe("config", () => {
   it("reads optional launchd and timing settings and uses defaults when absent", () => {
     expect(config.launchdConfig(db)).toEqual({ label: null, dir: null });
     expect(config.daemonStartSec(db)).toBe(90);
-    vi.stubEnv("QQ_STALL_SEC", undefined);
+    stubEnv("QQ_STALL_SEC", undefined);
     expect(config.stallSec(db)).toBe(600);
     config.setConfig(db, "daemon.launchd_label", "com.example.quaqua");
     config.setConfig(db, "daemon.launchd_dir", "foo");
@@ -282,7 +283,7 @@ describe("config", () => {
     expect(config.launchdConfigIn(ws.runsDir())).toEqual({ label: "com.example.quaqua", dir: "foo" });
     expect(config.daemonStartSec(db)).toBe(90);
     expect(config.stallSec(db)).toBe(1.25);
-    vi.stubEnv("QQ_STALL_SEC", "0");
+    stubEnv("QQ_STALL_SEC", "0");
     expect(config.stallSec(db)).toBe(0);
   });
 });

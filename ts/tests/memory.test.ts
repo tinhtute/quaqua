@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { Registry } from "../src/cli/index.js";
 import { openDb } from "../src/db/index.js";
 import {

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { resolve as resolveActor } from "../authority/policy.js";
 import type {
   DaemonHost,
@@ -97,6 +97,7 @@ const MAX_REQUEST_BYTES = 1024 * 1024;
 
 /** Returns true if a process is actively accepting connections on Unix `sockPath`. */
 function isSocketListening(sockPath: string, timeoutMs = 300): Promise<boolean> {
+  if (!fs.existsSync(sockPath)) return Promise.resolve(false);
   return new Promise((resolve) => {
     const conn = net.createConnection({ path: sockPath });
     let done = false;

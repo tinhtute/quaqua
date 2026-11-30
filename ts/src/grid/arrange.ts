@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { setting } from "../config/store.js";
 import type { MoveTo } from "../herdr/index.js";
 import { cut, PER_TAB, recordedPanes, type Filter, type Pane, type PaneOps, type Scope } from "./layout.js";

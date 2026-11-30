@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { setTimeout } from "node:timers/promises";
 import { CliError, EXIT_UNREACHABLE } from "../cli/index.js";
 import type { CosLaunch } from "../config/index.js";

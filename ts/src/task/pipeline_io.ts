@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { rename } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { checkOrchestration, refuse, resolve, type Decision } from "../authority/policy.js";
 import { CliError, rpcCall, type CliEnv, type Registry } from "../cli/index.js";
 import { resolveSpawn } from "../config/store.js";

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { refusals } from "../src/authority/policy.js";
 import type { FullDaemonCtx } from "../src/daemon/types.js";
 import { openDb } from "../src/db/index.js";

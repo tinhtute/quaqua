@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "../db/sqlite.js";
 import { TARGETS } from "./caps.js";
 import { chars, isDir, lines, names, readText, take } from "./text.js";
 

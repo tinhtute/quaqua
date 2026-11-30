@@ -2,9 +2,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "../src/db/sqlite.js";
 import { Worker } from "node:worker_threads";
-import { expect, test } from "vitest";
+import { expect, test } from "bun:test";
 import {
   ActivityError, DEFAULT_RUNNER_OPTIONS, EventRecord, InMemoryJournal, MockActivities,
   RealClock, SnapshotRecord, SqliteJournal, SystemClock, VirtualClock, decodeActivityRequest,
@@ -134,8 +134,8 @@ test("SQLite retries switching to WAL while another thread holds a write transac
     const release = new Int32Array(new SharedArrayBuffer(4));
     const worker = new Worker([
       'const { workerData, parentPort } = require("node:worker_threads");',
-      'const { DatabaseSync } = require("node:sqlite");',
-      "const conn = new DatabaseSync(workerData.path);",
+      'const { Database } = require("bun:sqlite");',
+      "const conn = new Database(workerData.path);",
       'conn.exec("BEGIN IMMEDIATE; INSERT INTO held VALUES (1);");',
       'parentPort.postMessage("locked");',
       "Atomics.wait(new Int32Array(workerData.release), 0, 0, 150);",

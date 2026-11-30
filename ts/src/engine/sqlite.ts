@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "../db/sqlite.js";
 
 export const BUSY_TIMEOUT_MS = 5000;
 const sleepCell = new Int32Array(new SharedArrayBuffer(4));

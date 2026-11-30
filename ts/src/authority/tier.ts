@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "../db/sqlite.js";
 
 export enum Tier { Low, Medium, High }
 
@@ -40,9 +40,18 @@ export function git(repo: string, args: readonly string[]): string | undefined {
   return out.status === 0 ? out.stdout.trim() : undefined;
 }
 
+function canonicalPath(input: string): string {
+  const parts = input.split("/").filter((part) => part.length > 0 && part !== ".");
+  let cur = input.startsWith("/") ? "/" : realpathSync(process.cwd());
+  for (const part of parts) {
+    cur = part === ".." ? dirname(cur) : realpathSync(join(cur, part));
+  }
+  return realpathSync(cur);
+}
+
 export function repoKey(path: string): string {
   let dir = path;
-  try { dir = realpathSync.native(path); } catch { /* No canonical path. */ }
+  try { dir = canonicalPath(path); } catch { /* No canonical path. */ }
   const common = git(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
   return common === undefined ? dir : basename(common) === ".git" ? dirname(common) : common;
 }

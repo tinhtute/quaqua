@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { install as installAuditor } from "../auditor/index.js";
 import { INSTALL as installAuthority } from "../authority/index.js";
 import { checkOrchestration } from "../authority/policy.js";

@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { refusals } from "../src/authority/policy.js";
 import { ack, inbox, mail, send, stateMail, workflowLive } from "../src/bus/index.js";
 import { Store } from "../src/daemon/store.js";

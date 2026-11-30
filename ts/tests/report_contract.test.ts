@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { composePromptBody, reportWellFormed } from "../src/task/prompt.js";
 import { disputes, OUTCOME_VALUES, parseVerdict, reportSkeleton, verdictAsk } from "../src/task/report_contract.js";
 

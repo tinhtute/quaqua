@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { file, transaction, type NewProposal } from "../backlog/index.js";
 import { CliError, rpcCall, type Install } from "../cli/index.js";
 import type { Source, SourceItem } from "../daemon/schedule.js";

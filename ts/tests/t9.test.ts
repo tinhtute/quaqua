@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, watch, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { waitFor } from "./helpers.js";
 import { ack, apply, EXPIRY_DAYS, findingId } from "../src/auditor/ack.js";
 import { ackFinding, runAuditor, runDeterministicPrechecksAt } from "../src/auditor/index.js";
 import { dateHour } from "../src/auditor/clock.js";
@@ -165,7 +166,7 @@ describe("T9 retention loops and local tools", () => {
       await new Promise<void>((resolve, reject) => {
         timeout.addEventListener("abort", () => reject(timeout.reason), { once: true, signal: watcher.signal });
         watch(ws.root, { signal: watcher.signal }, (event, name) => {
-          if (event === "change" && name === "scorer-started") resolve();
+          if ((event === "change" || event === "rename") && name === "scorer-started") resolve();
         });
         done = daemon.serve();
         done.catch(reject);
@@ -177,7 +178,7 @@ describe("T9 retention loops and local tools", () => {
     }
     const worker = readFileSync(path.join(ws.root, "scorer-started"), "utf8").trim();
     expect(worker).toMatch(/^\d+$/);
-    await vi.waitFor(() => {
+    await waitFor(() => {
       const state = spawnSync("ps", ["-o", "stat=", "-p", worker], { encoding: "utf8" });
       expect(state.error).toBeUndefined();
       expect(state.stdout.trim()).toMatch(/^(?:Z.*)?$/);

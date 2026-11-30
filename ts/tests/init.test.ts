@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it } from "bun:test";
 import { outputWithin } from "../src/proc.js";
 import { initCmd, md5Hex, run, runGitHooks, runWith, workspaceAsset } from "../src/init/index.js";
 import { TABLE } from "../src/init/table.js";

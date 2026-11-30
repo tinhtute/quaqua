@@ -154,23 +154,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: ts/package-lock.json
+          bun-version: "1.3.4"
 
-      - name: npm ci
-        run: npm ci
+      - name: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile
 
-      - name: npm run typecheck
-        run: npm run typecheck
+      - name: bun run typecheck
+        run: bun run typecheck
 
-      - name: npm run build
-        run: npm run build
+      - name: bun run build
+        run: bun run build
 
-      - name: npm test
-        run: npm test
+      - name: bun test
+        run: bun test
 
   # Lints .github/workflows/*.yml itself. Separate job so a lint failure never
   # hides the test result, and the two are required independently.

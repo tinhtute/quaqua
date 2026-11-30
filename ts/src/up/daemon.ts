@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { setTimeout } from "node:timers/promises";
 import { CliError, EXIT_REFUSED, EXIT_UNREACHABLE, rpcCall } from "../cli/index.js";
 import { DAEMON_START_SEC, daemonStartSec } from "../config/index.js";

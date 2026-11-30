@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { outputWithin } from "../proc.js";
 import {
   BAD_REQUEST,

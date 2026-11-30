@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { stateMail, type AgentState } from "../bus/index.js";
 import type { HerdrClient } from "../herdr/index.js";
 import type { Supervisor } from "./supervisor.js";

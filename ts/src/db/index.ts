@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "./sqlite.js";
 import { DbError, migrate } from "./migrate.js";
 import { liveDbOpenRefused } from "./path.js";
 
 export * from "./migrate.js";
 export * from "./old.js";
 export * from "./path.js";
+export * from "./sqlite.js";
 
 const BUSY_TIMEOUT_MS = 5000;
 

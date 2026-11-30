@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { EventRecord, JournalError, SnapshotRecord, type Journal } from "./journal.js";
 import { openConn, retryWhileBusy } from "./sqlite.js";
 

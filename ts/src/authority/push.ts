@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { CliError, rpcCall, type Command } from "../cli/index.js";
 import type { DaemonHost, VerbHandler } from "../contracts/index.js";
 import { outputWithin } from "../proc.js";

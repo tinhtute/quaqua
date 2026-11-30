@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, sep } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { CliError, rpcCall, type CliEnv, type Install } from "../cli/index.js";
 import { AGENT_ONLY, type DaemonCtx } from "../contracts/index.js";
 import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../rpc/index.js";

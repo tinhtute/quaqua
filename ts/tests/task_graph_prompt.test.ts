@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "bun:test";
 import { openDb } from "../src/db/index.js";
 import { FakeHerdr } from "../src/herdr/index.js";
 import { createRequest } from "../src/rpc/index.js";

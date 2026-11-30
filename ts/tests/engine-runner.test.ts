@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, test, vi } from "bun:test";
 import {
   ActivityError, DEFAULT_RUNNER_OPTIONS, EventRecord, InMemoryJournal, JournalError, RealClock, SnapshotRecord,
   VirtualClock, resume, run, runUntilBlocked, type Activity, type ActivityRequest, type Journal, type Workflow,

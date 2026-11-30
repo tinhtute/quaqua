@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { parse as parseToml } from "smol-toml";
 import { allowed, AuthError, authQuery, refuse, type Decision, type Role } from "./policy.js";
 import { git } from "./tier.js";

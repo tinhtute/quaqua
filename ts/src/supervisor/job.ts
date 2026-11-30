@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync, statSync, type Dirent } from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { runAuditor, type AuditorRunOptions } from "../auditor/index.js";
 import { file, recordScore, transaction } from "../backlog/index.js";
 import { outputWithin, ProcTimeoutError } from "../proc.js";

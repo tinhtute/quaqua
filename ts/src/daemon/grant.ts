@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { openDb } from "../db/index.js";
 import { DB_FILE } from "../db/path.js";
 import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../rpc/index.js";

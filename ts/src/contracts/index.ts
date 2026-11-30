@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import type { HerdrClient } from "../herdr/index.js";
 import type { JsonValue, RpcRequest } from "../rpc/index.js";
 

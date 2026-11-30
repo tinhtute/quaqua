@@ -1,7 +1,8 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "bun:test";
+import { waitFor } from "./helpers.js";
 import { refusals } from "../src/authority/policy.js";
 import { seed } from "../src/config/store.js";
 import { Daemon, Store } from "../src/daemon/index.js";
@@ -206,7 +207,8 @@ describe("pipeline state machine", () => {
       ])).toEqual({ kind: "completed" });
       const terminal = journal.loadEvents(id, 0).find((event) => event.kind === "workflow_completed");
       expect(JSON.parse(terminal!.payload_json)).toMatchObject({ status: "cancelled" });
-      expect(execute).toHaveBeenCalledExactlyOnceWith({ ReportFile: { Read: { path: f.state.report } } });
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute).toHaveBeenCalledWith({ ReportFile: { Read: { path: f.state.report } } });
     } finally { store.close(); }
   });
 });
@@ -261,16 +263,16 @@ describe("pipeline I/O", () => {
       expect(merge).not.toHaveBeenCalled();
       const id = "pipeline:test";
       expect(responseIntoResult(await rpc("pipeline", args))).toEqual({ workflow: id });
-      await vi.waitFor(() => expect(herdr.prompts()).toEqual([["test-b", expect.stringContaining("phase: PLAN")]]));
+      await waitFor(() => expect(herdr.prompts()).toEqual([["test-b", expect.stringContaining("phase: PLAN")]]));
       writeFileSync(join(runsDir, "test.plan.a1.md"), "the plan");
-      await vi.waitFor(async () => expect(await status(id)).toMatchObject({ snapshot: { stage: "blocked", blocked: { code: 14 } } }));
+      await waitFor(async () => expect(await status(id)).toMatchObject({ snapshot: { stage: "blocked", blocked: { code: 14 } } }));
       caller = "peer";
       expect((await rpc("pipeline", { resume: "test" })).error?.code).toBe("refused");
       caller = "cos";
       expect(responseIntoResult(await rpc("pipeline", { resume: "test", rounds: 3 }))).toEqual({ workflow: id, resumed: true });
-      await vi.waitFor(() => expect(herdr.prompts().at(-1)?.[1]).toContain("Follow the approved plan"));
+      await waitFor(() => expect(herdr.prompts().at(-1)?.[1]).toContain("Follow the approved plan"));
       writeFileSync(join(runsDir, "test.build.a2.md"), "Outcome: NO_CHANGES");
-      await vi.waitFor(async () => expect(await status(id)).toMatchObject({ state: "completed", loop: false }));
+      await waitFor(async () => expect(await status(id)).toMatchObject({ state: "completed", loop: false }));
       expect(spawnPlaced).toHaveBeenCalledTimes(1);
       expect(merge).not.toHaveBeenCalled();
     } finally {
@@ -298,7 +300,8 @@ describe("pipeline I/O", () => {
     expect(await effects.execute({ Git: "CurrentSha" })).toEqual({ Git: { Sha: `${sha} ${base}` } });
     expect(resolveRef.mock.calls).toEqual([["/repo", "refs/heads/test-work"], ["/repo", "refs/heads/integ"]]);
     expect(await effects.execute({ Git: { Merge: { branch: sha } } })).toEqual({ Git: { Merged: { sha: base } } });
-    expect(merge).toHaveBeenCalledExactlyOnceWith({ repo: "/repo", integ: "integ", check: "npm test", entries: [{ branch: "test-work", sha }] });
+    expect(merge).toHaveBeenCalledTimes(1);
+    expect(merge).toHaveBeenCalledWith({ repo: "/repo", integ: "integ", check: "npm test", entries: [{ branch: "test-work", sha }] });
     merge.mockRejectedValue(Object.assign(new Error("check failed"), { code: "check_failed" }));
     expect(await effects.execute({ Git: { Merge: { branch: sha } } })).toEqual({ Git: { Sha: "check_failed: check failed" } });
   });

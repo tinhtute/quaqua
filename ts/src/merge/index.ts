@@ -112,6 +112,8 @@ async function findWorktree(repo: string, integRef: string): Promise<string | un
 }
 
 export const INTEG_CHECK_CMD = "cargo check --workspace --locked";
+export const BUN_INTEG_CHECK_CMD = "bun install --frozen-lockfile && bun test";
+export const BUN_SUBDIR_INTEG_CHECK_CMD = "cd ts && bun install --frozen-lockfile && bun test";
 export const TS_INTEG_CHECK_CMD = "npm ci && npm test";
 export const TS_SUBDIR_INTEG_CHECK_CMD = "cd ts && npm ci && npm test";
 
@@ -120,6 +122,14 @@ export async function resolveCheck(explicit: string | null | undefined, integ: s
   if (!integ.endsWith("-integ")) return undefined;
   const cargo = await stat(join(target, "Cargo.toml")).catch(() => undefined);
   if (cargo?.isFile()) return INTEG_CHECK_CMD;
+  const tsBunLock =
+    (await stat(join(target, "ts", "bun.lock")).catch(() => undefined)) ??
+    (await stat(join(target, "ts", "bun.lockb")).catch(() => undefined));
+  if (tsBunLock?.isFile()) return BUN_SUBDIR_INTEG_CHECK_CMD;
+  const rootBunLock =
+    (await stat(join(target, "bun.lock")).catch(() => undefined)) ??
+    (await stat(join(target, "bun.lockb")).catch(() => undefined));
+  if (rootBunLock?.isFile()) return BUN_INTEG_CHECK_CMD;
   const tsLock = await stat(join(target, "ts", "package-lock.json")).catch(() => undefined);
   if (tsLock?.isFile()) return TS_SUBDIR_INTEG_CHECK_CMD;
   const rootLock = await stat(join(target, "package-lock.json")).catch(() => undefined);

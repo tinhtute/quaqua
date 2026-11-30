@@ -10,7 +10,7 @@ import { CliHerdr, promptLanded, type HerdrClient, type Reply } from "../herdr/i
 import { HerdrPeers, ownUid } from "../identity/peer.js";
 import { today } from "../memory/journal.js";
 import { RpcError } from "../rpc/index.js";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import type { SpawnCommandDeps } from "./deps.js";
 import { spawn, spawnRooted } from "./spawn.js";
 

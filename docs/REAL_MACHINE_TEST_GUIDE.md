@@ -4,7 +4,7 @@ Tài liệu này gom toàn bộ các bước kiểm thử thủ công trên máy
 
 ## Yêu cầu môi trường
 
-- **Node.js 24 LTS**, **Git**, **Bash**.
+- **Bun >= 1.2** (khuyến nghị `1.3.4`), **Git**, **Bash**.
 - **Herdr** và các harness muốn test (**Claude Code**, **Pi**) cho các mục cần pane/agent thật.
 - **systemd** user session (Linux) hoặc **launchd** user session (macOS) cho mục dịch vụ daemon.
 - **Luôn dùng một workspace thử nghiệm dùng một lần và một Git remote cục bộ dùng một lần.** Tuyệt đối không trỏ vào farm thật, `runs/qq.db` đang chạy, hoặc remote production.
@@ -13,20 +13,20 @@ Tài liệu này gom toàn bộ các bước kiểm thử thủ công trên máy
 
 ```sh
 cd ts
-npm ci
-npm run typecheck
-npm run build
-npm test
-node dist/main.js --version
+bun install --frozen-lockfile
+bun run typecheck
+bun run build
+bun test
+bun dist/main.js --version
 ```
 
 Đặt alias tạm cho CLI TypeScript vừa build (dùng xuyên suốt các bước bên dưới):
 
 ```sh
-QUAQUA="node /absolute/path/to/quaqua/ts/dist/main.js"
+QUAQUA="bun /absolute/path/to/quaqua/ts/dist/main.js"
 ```
 
-> **Lưu ý về `merge.check`:** `quaqua merge` tạo một git worktree mới (không có `node_modules/`). Với repo TypeScript, cấu hình `merge.check` phải cài dependency trước khi test — mặc định dùng `npm ci && npm test` (hoặc `cd ts && npm ci && npm test` khi package nằm dưới `ts/`).
+> **Lưu ý về `merge.check`:** `quaqua merge` tạo một git worktree mới (không có `node_modules/`). Với repo Bun/TypeScript, cấu hình `merge.check` phải cài dependency trước khi test — mặc định dùng `bun install --frozen-lockfile && bun test` (hoặc `cd ts && bun install --frozen-lockfile && bun test` khi package nằm dưới `ts/`).
 
 ---
 

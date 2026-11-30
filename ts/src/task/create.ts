@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { checkOrchestration } from "../authority/policy.js";
 import { CliError, rpcCall, type CliEnv, type Install } from "../cli/index.js";
 import { kind } from "../config/index.js";

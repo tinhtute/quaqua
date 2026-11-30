@@ -2,8 +2,9 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DatabaseSync } from "../src/db/sqlite.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
+import { stubEnv, unstubAllEnvs } from "./helpers.js";
 import { Registry } from "../src/cli/index.js";
 import type { DaemonCtx, DaemonHost } from "../src/contracts/index.js";
 import { migrate } from "../src/db/migrate.js";
@@ -215,7 +216,7 @@ describe("gate tiers and protected files", () => {
 
 describe("push Install seam", () => {
   it("uses the active profile only for a legacy unpinned harness", () => {
-    vi.stubEnv("QUAQUA_PROFILE", "");
+    stubEnv("QUAQUA_PROFILE", "");
     try {
       db.exec(`
         INSERT INTO profile VALUES ('native-lane'), ('generic-lane');
@@ -223,14 +224,14 @@ describe("push Install seam", () => {
         INSERT INTO setting VALUES ('profile', '"native-lane"');
       `);
       expect(push.fenceOf(db, "lead-b")).toBe("fenced");
-      vi.stubEnv("QUAQUA_PROFILE", " generic-lane ");
+      stubEnv("QUAQUA_PROFILE", " generic-lane ");
       expect(push.fenceOf(db, "lead-b")).toBe("unfenced");
       db.exec("UPDATE kind SET harness = 'native' WHERE name = 'generic'");
-      vi.stubEnv("QUAQUA_PROFILE", "unknown-lane");
+      stubEnv("QUAQUA_PROFILE", "unknown-lane");
       expect(push.fenceOf(db, "lead-b")).toBe("unfenced");
       expect(push.fenceOf(db, "lead-a")).toBe("fenced");
     } finally {
-      vi.unstubAllEnvs();
+      unstubAllEnvs();
     }
   });
 
@@ -247,7 +248,8 @@ describe("push Install seam", () => {
     const registry = new Registry();
     INSTALL(registry, daemon);
     expect(registry.usage()).toMatch(/gate[\s\S]*push/);
-    expect(registerVerb).toHaveBeenCalledExactlyOnceWith("push", expect.any(Function));
+    expect(registerVerb).toHaveBeenCalledTimes(1);
+    expect(registerVerb).toHaveBeenCalledWith("push", expect.any(Function));
     const handler = registerVerb.mock.calls[0]![1];
     const ctx = { db } as DaemonCtx;
     const args = { repo, remote: "origin", branch: "feature" };

@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 
 export const DISPOSITIONS: readonly string[] = ["engineer", "architect", "reviewer", "scout"];
 export const DEFAULT_DISPOSITION = "engineer";

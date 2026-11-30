@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, vi } from "bun:test";
 import { seed } from "../src/config/index.js";
 import { openDb } from "../src/db/index.js";
 import { Registry } from "../src/driver/index.js";

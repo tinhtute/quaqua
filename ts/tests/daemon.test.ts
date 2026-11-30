@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "bun:test";
+import { waitFor } from "./helpers.js";
 import {
   AGENT_ONLY,
   PRINCIPAL,
@@ -312,7 +313,7 @@ describe("daemon watchers", () => {
       store.registerWorkflow(id, "w", Date.now());
       fs.writeFileSync(reportFile, "report after restart", "utf8");
       expect(await sup.recover()).toEqual([id]);
-      await vi.waitFor(() => expect(store.workflow(id)?.state).toBe("completed"));
+      await waitFor(() => expect(store.workflow(id)?.state).toBe("completed"));
       expect(events).toEqual([{
         kind: "signal", source: "report", name: "appeared",
         payload: { path: reportFile, bytes: 20 },

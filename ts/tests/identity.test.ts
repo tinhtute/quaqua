@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import {
   FOREIGN_UID,
   PRINCIPAL,
@@ -160,9 +160,9 @@ describe("identity/peer", () => {
       caller: PRINCIPAL,
       pane: null,
     });
-    await expect(peers.resolve({ pid: 999, uid: 1000 })).rejects.toSatisfy(
-      (e: unknown) => e instanceof RpcError && e.code === UNMAPPED_PEER,
-    );
+    await expect(peers.resolve({ pid: 999, uid: 1000 })).rejects.toMatchObject({
+      code: UNMAPPED_PEER,
+    });
   });
 });
 

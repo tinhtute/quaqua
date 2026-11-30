@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "bun:test";
 import { gateEvaluate, gateEvaluateIn, gateEvaluateReader, gateAskJson } from "../src/authority/index.js";
 import { scanShell, tokenize } from "../src/authority/tokenizer.js";
 

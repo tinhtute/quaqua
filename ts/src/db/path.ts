@@ -61,6 +61,7 @@ export function isTestEnvironment(): boolean {
   return (
     process.env.QUAQUA_TEST === "1" ||
     process.env.VITEST === "true" ||
+    process.env.NODE_ENV === "test" ||
     process.env.NODE_TEST_CONTEXT !== undefined ||
     Object.keys(process.env).some((k) => k.startsWith("CARGO_BIN_EXE_"))
   );

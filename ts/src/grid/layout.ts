@@ -1,5 +1,5 @@
 import { basename, dirname } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import type { MoveTo } from "../herdr/index.js";
 import { takeGridLock } from "./lock.js";
 

@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { openDb } from "../db/index.js";
 import { DB_FILE } from "../db/path.js";
 import { FAILURE_SOURCE, IDEA_SOURCE, fileOnce, shippedSources } from "../source/index.js";

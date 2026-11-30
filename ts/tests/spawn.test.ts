@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DatabaseSync } from "../src/db/sqlite.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { refusals, refuse } from "../src/authority/policy.js";
 import { seed } from "../src/config/index.js";
 import { openDb } from "../src/db/index.js";

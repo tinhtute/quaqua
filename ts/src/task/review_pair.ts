@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "../db/sqlite.js";
 import { refuse } from "../authority/policy.js";
 import { resolveSpawn } from "../config/store.js";
 

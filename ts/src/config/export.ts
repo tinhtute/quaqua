@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "../db/sqlite.js";
 import { stringify, type TomlTable, type TomlValue } from "smol-toml";
 import { migrate } from "../db/index.js";
 import { workspaceAsset } from "../init/assets.js";

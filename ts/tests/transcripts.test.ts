@@ -1,7 +1,7 @@
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it } from "bun:test";
 import { tail, transcriptsCmd } from "../src/transcripts/index.js";
 import { readEntries } from "../src/transcripts/parse.js";
 
