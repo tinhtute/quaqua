@@ -30,8 +30,6 @@ export interface McpVerbToolSpec {
   readonly inputSchema: Record<string, z.ZodType>;
 }
 
-const jsonArgsField = z.record(z.string(), z.unknown()).optional();
-
 /**
  * Daemon `task.*`, `mail.*`, and `memory.*` verbs exposed as MCP tools.
  */
@@ -47,7 +45,6 @@ export const MCP_TOOL_SPECS: readonly McpVerbToolSpec[] = [
       disposition: z.string().optional(),
       repo: z.string().optional(),
       parents: z.array(z.number().int()).optional(),
-      args: jsonArgsField,
     },
   },
   {
@@ -64,7 +61,6 @@ export const MCP_TOOL_SPECS: readonly McpVerbToolSpec[] = [
       task_id: z.number().int().optional(),
       base: z.string().optional(),
       timeout_ms: z.number().int().min(0).optional(),
-      args: jsonArgsField,
     },
   },
   {
@@ -75,7 +71,6 @@ export const MCP_TOOL_SPECS: readonly McpVerbToolSpec[] = [
       to: z.string(),
       kind: z.string().optional(),
       body: z.string(),
-      args: jsonArgsField,
     },
   },
   {
@@ -86,7 +81,6 @@ export const MCP_TOOL_SPECS: readonly McpVerbToolSpec[] = [
       to: z.string().optional(),
       limit: z.number().int().min(1).optional(),
       advance: z.boolean().optional(),
-      args: jsonArgsField,
     },
   },
   {
@@ -96,7 +90,6 @@ export const MCP_TOOL_SPECS: readonly McpVerbToolSpec[] = [
     inputSchema: {
       upto: z.number().int(),
       to: z.string().optional(),
-      args: jsonArgsField,
     },
   },
   {
@@ -111,21 +104,16 @@ export const MCP_TOOL_SPECS: readonly McpVerbToolSpec[] = [
           after: z.string(),
         }),
       ),
-      args: jsonArgsField,
     },
   },
 ];
 
 function buildRpcArgs(input: Record<string, unknown>): JsonValue {
-  const { args, ...rest } = input;
-  const merged: Record<string, unknown> =
-    args && typeof args === "object" && !Array.isArray(args)
-      ? { ...(args as Record<string, unknown>) }
-      : {};
-  for (const [k, v] of Object.entries(rest)) {
-    if (v !== undefined) merged[k] = v;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (v !== undefined) out[k] = v;
   }
-  return merged as JsonValue;
+  return out as JsonValue;
 }
 
 function defaultInvoker(runsDir: string): DaemonRpcInvoker {
