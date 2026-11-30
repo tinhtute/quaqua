@@ -18,7 +18,7 @@ export interface SpawnDeps {
 
 export interface SpawnCommandDeps extends SpawnDeps {
   /** `workspace` is the runs dir's parent, which owns the gate script the hook runs. */
-  installHook(harness: string, worktree: string, workspace: string): void | Promise<void>;
+  installHook(harness: string, worktree: string, workspace: string, confirmGuardAllow: string): void | Promise<void>;
   checkReviewPair(db: DatabaseSync, builder: string, reviewer: string): void;
   farmId(runsDir: string): string | null | undefined;
   arrangePane(herdr: HerdrClient, db: DatabaseSync, farm: string | null | undefined, pane: string, fresh: boolean):

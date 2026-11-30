@@ -29,6 +29,6 @@ export abstract class HarnessDriver {
   errorShape(): ErrorShape | null { return null; }
   trustsFolderDialog(): boolean { return false; }
   stopSequences(): string[][] { return []; }
-  installHook(_worktree: string, _gate: string): Hook | null { return null; }
+  installHook(_worktree: string, _gate: string, _confirmGuardAllow?: string): Hook | null { return null; }
   usage(_sessionFile: string): Usage | null { return null; }
 }

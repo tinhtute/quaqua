@@ -99,6 +99,8 @@ function checkAuthority(ctx: Ctx, role: Role, project: number | null): Actor | u
   if (result.kind === "refused") return fail(`refused: ${result.refusal.reason}`);
   return wrap(() => resolve(ctx.db, caller));
 }
+/** Patterns Pi's confirm-guard lets through without a dialog ("all", a comma list, or "" to leave the variable alone). */
+export const CONFIRM_GUARD_KEY = "limits.pi_confirm_guard_allow";
 function safeSetting(db: DatabaseSync, key: string) {
   try { return setting(db, key); } catch { return undefined; }
 }
@@ -250,7 +252,8 @@ export async function spawnPlaced(ctx: Ctx, p: Placed): Promise<WorkerSpawned> {
   ensureWorktree(repo, worktree, branch, p.base);
   blockPush(repo, worktree);
   const target = wrap(() => resolveSpawn(ctx.db, kind));
-  try { await ctx.deps.installHook(target.harness.name, worktree, path.dirname(ctx.runsDir)); }
+  const allow = safeSetting(ctx.db, CONFIRM_GUARD_KEY);
+  try { await ctx.deps.installHook(target.harness.name, worktree, path.dirname(ctx.runsDir), typeof allow === "string" ? allow : "all"); }
   catch (err) { fail(`cannot install the fence hook: ${message(err)}`); }
   wrap(() => fs.mkdirSync(ctx.runsDir, { recursive: true }));
   const side = (ext: string, data: string) => wrap(() => fs.writeFileSync(path.join(ctx.runsDir, `${name}.${ext}`), data),

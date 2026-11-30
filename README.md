@@ -92,6 +92,8 @@ A missing key makes `up` exit non-zero with the missing key list and one
 only, so `up` starts the session *before* it reads the launch: the pane it names is the pane
 you then use.
 
+Pi workers get `PI_CONFIRM_GUARD_ALLOW` from `limits.pi_confirm_guard_allow` (default `"all"`, `""` leaves it unset), set inside Pi by the generated `.qq/pi-gate.ts` unless it is already set.
+
 When the workspace exists and the CoS has exited, `up` resumes the `agent_session` recorded
 in `runs/cos.identity.json` through that harness's own resume flag (`claude --resume <id>`);
 no record, a harness without a verified flag, or a refused resume prints one line and starts
