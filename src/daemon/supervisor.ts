@@ -1,4 +1,4 @@
-import type { JsonValue } from "../rpc/index.js";
+import type { JsonValue } from "../core/rpc/index.js";
 import type { Journal, Store } from "./store.js";
 
 /** Where a workflow stands after one advance. */

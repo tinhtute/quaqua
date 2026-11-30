@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "bun:test";
-import { gateEvaluate, gateEvaluateIn, gateEvaluateReader, gateAskJson } from "../src/authority/index.js";
-import { scanShell, tokenize } from "../src/authority/tokenizer.js";
+import { gateEvaluate, gateEvaluateIn, gateEvaluateReader, gateAskJson } from "../src/governance/authority/index.js";
+import { scanShell, tokenize } from "../src/governance/authority/tokenizer.js";
 
 const bash = (command: string, cwd?: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd });
 describe("Rust authority gate command cases", () => {

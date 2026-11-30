@@ -2,8 +2,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "bun:test";
-import { tail, transcriptsCmd } from "../src/transcripts/index.js";
-import { readEntries } from "../src/transcripts/parse.js";
+import { tail, transcriptsCmd } from "../src/monitoring/transcripts/index.js";
+import { readEntries } from "../src/monitoring/transcripts/parse.js";
 
 it("streams only main-conversation prompts from a session ID or path", async () => {
   const dir = mkdtempSync(join(tmpdir(), "qq-transcripts-"));

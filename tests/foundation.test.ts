@@ -12,14 +12,14 @@ import {
   openDb,
   readRunsDir,
   readVersion,
-} from "../src/db/index.js";
+} from "../src/core/db/index.js";
 import {
   FakeHerdr,
   NAME_CLASH,
   PANE_BUSY,
   promptLanded,
-} from "../src/herdr/index.js";
-import { outputWithin, ProcTimeoutError } from "../src/proc.js";
+} from "../src/orchestration/herdr/index.js";
+import { outputWithin, ProcTimeoutError } from "../src/core/proc.js";
 import {
   call,
   createRequest,
@@ -28,8 +28,8 @@ import {
   parseRequestLine,
   serializeRequest,
   socketPath,
-} from "../src/rpc/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+} from "../src/core/rpc/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 describe("proc.outputWithin", () => {
   it("captures stdout, stderr, and exit code", async () => {

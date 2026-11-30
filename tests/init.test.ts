@@ -2,10 +2,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it } from "bun:test";
-import { outputWithin } from "../src/proc.js";
-import { initCmd, md5Hex, run, runGitHooks, runWith, workspaceAsset } from "../src/init/index.js";
-import { TABLE } from "../src/init/table.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import { outputWithin } from "../src/core/proc.js";
+import { initCmd, md5Hex, run, runGitHooks, runWith, workspaceAsset } from "../src/governance/init/index.js";
+import { TABLE } from "../src/governance/init/table.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 let ws: TestWorkspace;
 beforeEach(() => { ws = new TestWorkspace("init"); });

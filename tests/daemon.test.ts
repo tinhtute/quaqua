@@ -8,7 +8,7 @@ import {
   UNMAPPED_PEER,
   type PeerCred,
   type PeerResolver,
-} from "../src/contracts/index.js";
+} from "../src/core/contracts/index.js";
 import {
   AtomicFileLockProvider,
   CALLER_LOOKUP_VERB,
@@ -25,10 +25,10 @@ import {
   type WorkflowDriver,
   type WorkflowEvent,
 } from "../src/daemon/index.js";
-import { openDb } from "../src/db/index.js";
-import { DB_FILE } from "../src/db/path.js";
-import { FakeHerdr, Reply, Verb } from "../src/herdr/index.js";
-import { StaticPeerCredProvider } from "../src/identity/peer.js";
+import { openDb } from "../src/core/db/index.js";
+import { DB_FILE } from "../src/core/db/path.js";
+import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
+import { StaticPeerCredProvider } from "../src/governance/identity/peer.js";
 import {
   BAD_REQUEST,
   call,
@@ -37,8 +37,8 @@ import {
   RpcError,
   socketPath,
   UNKNOWN_VERB,
-} from "../src/rpc/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+} from "../src/core/rpc/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 async function startTestDaemon(
   daemon: Daemon,

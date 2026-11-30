@@ -1,7 +1,7 @@
 import fs from "node:fs";
-import type { DatabaseSync } from "../db/sqlite.js";
-import { stateMail, type AgentState } from "../bus/index.js";
-import type { HerdrClient } from "../herdr/index.js";
+import type { DatabaseSync } from "../core/db/sqlite.js";
+import { stateMail, type AgentState } from "../workspace/bus/index.js";
+import type { HerdrClient } from "../orchestration/herdr/index.js";
 import type { Supervisor } from "./supervisor.js";
 import type { FullDaemonCtx } from "./types.js";
 
@@ -17,7 +17,7 @@ const SPAWN_GRACE_MS = 30_000;
 export const EXIT_DEBOUNCE_SEC = 30.0;
 const SWEEP_MIN_MS = 10;
 
-export type { AgentState } from "../bus/index.js";
+export type { AgentState } from "../workspace/bus/index.js";
 
 export interface WatchHandle {
   readonly done: Promise<void>;

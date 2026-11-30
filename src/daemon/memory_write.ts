@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { openDb } from "../db/index.js";
-import { DB_FILE } from "../db/path.js";
-import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../rpc/index.js";
+import { openDb } from "../core/db/index.js";
+import { DB_FILE } from "../core/db/path.js";
+import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../core/rpc/index.js";
 import { identified } from "./caller.js";
 import { internalError, type FullDaemonCtx, type VerbRegistry } from "./types.js";
 

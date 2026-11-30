@@ -2,15 +2,15 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "../src/db/sqlite.js";
+import { DatabaseSync } from "../src/core/db/sqlite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { stubEnv, unstubAllEnvs } from "./helpers.js";
 import { Registry } from "../src/cli/index.js";
-import type { DaemonCtx, DaemonHost } from "../src/contracts/index.js";
-import { migrate } from "../src/db/migrate.js";
-import * as proc from "../src/proc.js";
+import type { DaemonCtx, DaemonHost } from "../src/core/contracts/index.js";
+import { migrate } from "../src/core/db/migrate.js";
+import * as proc from "../src/core/proc.js";
 import { INSTALL, checkMail, checkOrchestration, checkPrompt, checkQuestion, checkSpawn,
-  gateEvaluateIn, protocol, push, refusals, resolve, tier } from "../src/authority/index.js";
+  gateEvaluateIn, protocol, push, refusals, resolve, tier } from "../src/governance/authority/index.js";
 
 let root: string;
 let runsDir: string;

@@ -2,7 +2,7 @@ import { expect, test, vi } from "bun:test";
 import {
   ActivityError, DEFAULT_RUNNER_OPTIONS, EventRecord, InMemoryJournal, JournalError, RealClock, SnapshotRecord,
   VirtualClock, resume, run, runUntilBlocked, type Activity, type ActivityRequest, type Journal, type Workflow,
-} from "../src/engine/index.js";
+} from "../src/core/engine/index.js";
 
 const noActivities: Activity = {
   execute() { throw new ActivityError("ExecutionFailed", "unexpected activity"); },

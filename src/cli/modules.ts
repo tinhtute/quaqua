@@ -1,20 +1,20 @@
 import path from "node:path";
-import type { DatabaseSync } from "../db/sqlite.js";
-import { install as installAuditor } from "../auditor/index.js";
-import { INSTALL as installAuthority } from "../authority/index.js";
-import { checkOrchestration } from "../authority/policy.js";
-import { install as installBacklog } from "../backlog/verbs.js";
-import { INSTALL as installBus } from "../bus/index.js";
-import { installConfig, type CheckConfigWrite } from "../config/verbs.js";
-import type { Harness } from "../config/index.js";
-import type { DaemonHost } from "../contracts/index.js";
+import type { DatabaseSync } from "../core/db/sqlite.js";
+import { install as installAuditor } from "../monitoring/auditor/index.js";
+import { INSTALL as installAuthority } from "../governance/authority/index.js";
+import { checkOrchestration } from "../governance/authority/policy.js";
+import { install as installBacklog } from "../workspace/backlog/verbs.js";
+import { INSTALL as installBus } from "../workspace/bus/index.js";
+import { installConfig, type CheckConfigWrite } from "../governance/config/verbs.js";
+import type { Harness } from "../governance/config/index.js";
+import type { DaemonHost } from "../core/contracts/index.js";
 import { Daemon, daemonCmd } from "../daemon/index.js";
-import { defaultRunsDir } from "../db/path.js";
+import { defaultRunsDir } from "../core/db/path.js";
 import {
   lookupArgs,
   Registry as DriverRegistry,
   type HarnessDriver,
-} from "../driver/index.js";
+} from "../orchestration/driver/index.js";
 import {
   acquire as gridAcquire,
   arrange as gridArrange,
@@ -23,60 +23,60 @@ import {
   installGrid,
   reconcile as gridReconcile,
   scopeFromRunsDir,
-} from "../grid/index.js";
-import { CliHerdr, type HerdrClient } from "../herdr/index.js";
+} from "../orchestration/grid/index.js";
+import { CliHerdr, type HerdrClient } from "../orchestration/herdr/index.js";
 import {
   cliPanes,
   farmOf,
   INSTALL as installIdentity,
   sessionRetag,
-} from "../identity/index.js";
-import { installInit } from "../init/index.js";
-import { install as installKb, prepareCodeLookup } from "../kb/index.js";
-import { installMemory } from "../memory/index.js";
-import { installMcp } from "../mcp/index.js";
+} from "../governance/identity/index.js";
+import { installInit } from "../governance/init/index.js";
+import { install as installKb, prepareCodeLookup } from "../workspace/kb/index.js";
+import { installMemory } from "../governance/memory/index.js";
+import { installMcp } from "../daemon/mcp/index.js";
 import {
   INSTALL as installMerge,
   protectedInteg,
   resolve as resolveGitRef,
   run as runMerge,
-} from "../merge/index.js";
-import { install as installPlaybook } from "../playbook/index.js";
-import { captureClosed, openSpawned } from "../run/capture.js";
-import { close as closeRun, INSTALL as installRun, open as openRun } from "../run/index.js";
-import { install as installSkills } from "../skills/index.js";
-import { install as installSource } from "../source/index.js";
-import { INSTALL as installStatus } from "../status/index.js";
-import { install as installSupervisor } from "../supervisor/index.js";
-import { register as registerCleanup } from "../task/cleanup.js";
-import { INSTALL as installTaskCreate } from "../task/create.js";
+} from "../orchestration/merge/index.js";
+import { install as installPlaybook } from "../workspace/playbook/index.js";
+import { captureClosed, openSpawned } from "../orchestration/run/capture.js";
+import { close as closeRun, INSTALL as installRun, open as openRun } from "../orchestration/run/index.js";
+import { install as installSkills } from "../workspace/skills/index.js";
+import { install as installSource } from "../workspace/source/index.js";
+import { INSTALL as installStatus } from "../monitoring/status/index.js";
+import { install as installSupervisor } from "../monitoring/supervisor/index.js";
+import { register as registerCleanup } from "../orchestration/task/cleanup.js";
+import { INSTALL as installTaskCreate } from "../orchestration/task/create.js";
 import type {
   CleanupRunDeps,
   ErrorShape,
   SpawnCommandDeps,
   SpawnDriver,
-} from "../task/deps.js";
-import { gateScript } from "../task/gate_hook.js";
-import { settle as settleTask, unverifiedParents } from "../task/graph.js";
+} from "../orchestration/task/deps.js";
+import { gateScript } from "../orchestration/task/gate_hook.js";
+import { settle as settleTask, unverifiedParents } from "../orchestration/task/graph.js";
 import {
   registerPipeline,
   registerPipelineCli,
   type PipelineDeps,
-} from "../task/pipeline_io.js";
-import { installPrompt, type PromptDeps } from "../task/prompt.js";
-import { disputes, parseVerdict, verdictAsk } from "../task/report_contract.js";
-import { checkReviewPair } from "../task/review_pair.js";
-import { spawn as spawnWorker } from "../task/spawn.js";
+} from "../orchestration/task/pipeline_io.js";
+import { installPrompt, type PromptDeps } from "../orchestration/task/prompt.js";
+import { disputes, parseVerdict, verdictAsk } from "../orchestration/task/report_contract.js";
+import { checkReviewPair } from "../orchestration/task/review_pair.js";
+import { spawn as spawnWorker } from "../orchestration/task/spawn.js";
 import {
   existingPane,
   leadSpawnCli,
   spawnPlaced,
   workerSpawnCli,
-} from "../task/spawn_cmd.js";
-import { clearStub, resumeCap, writeDeathStub } from "../task/watchdog.js";
-import { registerWorkerFlow, type WorkerDeps } from "../task/worker_io.js";
-import { INSTALL as installTranscripts } from "../transcripts/index.js";
-import { INSTALL as installUp } from "../up/index.js";
+} from "../orchestration/task/spawn_cmd.js";
+import { clearStub, resumeCap, writeDeathStub } from "../orchestration/task/watchdog.js";
+import { registerWorkerFlow, type WorkerDeps } from "../orchestration/task/worker_io.js";
+import { INSTALL as installTranscripts } from "../monitoring/transcripts/index.js";
+import { INSTALL as installUp } from "../orchestration/up/index.js";
 import {
   CliError,
   coreCommands,
@@ -265,7 +265,7 @@ const installPipeline: Install = (registry, daemon) => {
 };
 
 /**
- * Every module's install, mirroring `crates/qq-core/src/cli/mod.rs::MODULES` (22 entries).
+ * Every engine module's install hook (22 entries).
  */
 export const MODULES: readonly Install[] = [
   installWorkerFlow,

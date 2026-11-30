@@ -1,0 +1,533 @@
+import {
+  NAME_CLASH,
+  PANE_BUSY,
+  Reply,
+  Verb,
+  type HerdrClient,
+  type MoveTo,
+} from "./index.js";
+
+export type Lose = "until_enter" | "always";
+
+interface FakeAgent {
+  kind: string;
+  pane: string;
+  status: string;
+  startArgs: string[];
+  script: string[];
+}
+
+/**
+ * In-memory HerdrClient for unit and integration tests.
+ */
+export class FakeHerdr implements HerdrClient {
+  private readonly text = new Map<string, string>();
+  private readonly agents = new Map<string, FakeAgent>();
+  private readonly recordedPrompts: Array<[string, string]> = [];
+  private readonly recordedKeys: Array<[string, string[]]> = [];
+  private readonly recordedNotifications: Array<[string, string, string | null]> = [];
+  private readonly idleOn = new Map<string, string[]>();
+  private blockNextStart = false;
+  private failNext: string | null = null;
+  private readonly faults = new Map<Verb, string>();
+  private readonly replies = new Map<Verb, Reply>();
+  private readonly tabs = new Map<string, string>();
+  private readonly panes = new Map<string, string>();
+  private readonly foreign = new Map<string, string>();
+  private readonly meta = new Map<string, { tokens: Record<string, string>; display?: string }>();
+  private readonly splits: Array<[string, string]> = [];
+  private readonly splitCwds: Array<[string, string]> = [];
+  private readonly pids = new Map<string, { shellPid: number; fgPids: number[] }>();
+  private readonly lose = new Map<string, Lose>();
+  private readonly awaitingEnter = new Set<string>();
+  private readonly textScript = new Map<string, string[]>();
+  private nextId = 0;
+  private readonly workspaces = new Map<string, string>();
+  private readonly tabWs = new Map<string, string>();
+  private readonly order: string[] = [];
+  private readonly seededStatus = new Map<string, string>();
+  private readonly moves: Array<[string, MoveTo]> = [];
+
+  private checkFault(verb: Verb): Reply | null {
+    if (this.failNext) {
+      const code = this.failNext;
+      this.failNext = null;
+      const err = new Error(`fake transport error: ${code}`) as NodeJS.ErrnoException;
+      err.code = code;
+      throw err;
+    }
+    const fault = this.faults.get(verb);
+    if (fault) {
+      const err = new Error(`fake transport error: ${fault}`) as NodeJS.ErrnoException;
+      err.code = fault;
+      throw err;
+    }
+    const canned = this.replies.get(verb);
+    return canned ?? null;
+  }
+
+  private wsOf(tab: string): string {
+    return this.tabWs.get(tab) ?? "w1";
+  }
+
+  private wsLabel(id: string): string {
+    return this.workspaces.get(id) ?? (id === "w1" ? "main" : id);
+  }
+
+  private workspaceNamed(label: string): string {
+    if (label === "main" && ![...this.workspaces.values()].includes("main")) {
+      this.workspaces.set("w1", "main");
+    }
+    for (const [id, l] of this.workspaces.entries()) {
+      if (l === label) return id;
+    }
+    this.nextId += 1;
+    const id = `w${this.nextId}`;
+    this.workspaces.set(id, label);
+    return id;
+  }
+
+  private newTab(ws: string, label: string): string {
+    this.nextId += 1;
+    const tab = `t${this.nextId}`;
+    this.tabs.set(tab, label);
+    this.tabWs.set(tab, ws);
+    return tab;
+  }
+
+  private dropIfEmpty(tab: string): void {
+    if (![...this.panes.values()].includes(tab)) {
+      this.tabs.delete(tab);
+      this.tabWs.delete(tab);
+    }
+  }
+
+  // --- Test control helpers ---
+
+  seedPane(tabLabel: string, foreignHarness?: string, tokens: readonly (readonly [string, string])[] = []): string {
+    let tabId: string | undefined;
+    for (const [id, label] of this.tabs.entries()) {
+      if (label === tabLabel) {
+        tabId = id;
+        break;
+      }
+    }
+    if (!tabId) {
+      tabId = this.newTab("w1", tabLabel);
+    }
+    this.nextId += 1;
+    const pane = `p${this.nextId}`;
+    this.panes.set(pane, tabId);
+    this.order.push(pane);
+    if (foreignHarness) {
+      this.foreign.set(pane, foreignHarness);
+    }
+    if (tokens.length > 0) {
+      const tok: Record<string, string> = {};
+      for (const [k, v] of tokens) tok[k] = v;
+      this.meta.set(pane, { tokens: tok });
+    }
+    return pane;
+  }
+
+  setPanePids(pane: string, shellPid: number, fgPids: readonly number[] = []): void {
+    this.pids.set(pane, { shellPid, fgPids: [...fgPids] });
+  }
+
+  setStatus(name: string, status: string): void {
+    const a = this.agents.get(name);
+    if (a) a.status = status;
+  }
+
+  scriptStatus(name: string, statuses: readonly string[]): void {
+    const a = this.agents.get(name);
+    if (a) a.script.push(...statuses);
+  }
+
+  setReply(verb: Verb, reply: Reply): void {
+    this.replies.set(verb, reply);
+  }
+
+  setFault(verb: Verb, code: string): void {
+    this.faults.set(verb, code);
+  }
+
+  failNextCall(code: string): void {
+    this.failNext = code;
+  }
+
+  clearOverrides(): void {
+    this.faults.clear();
+    this.replies.clear();
+    this.failNext = null;
+  }
+
+  setLose(name: string, lose: Lose): void {
+    this.lose.set(name, lose);
+  }
+
+  setPaneText(pane: string, content: string): void {
+    this.text.set(pane, content);
+  }
+
+  setBlockNextStart(block: boolean): void {
+    this.blockNextStart = block;
+  }
+
+  prompts(): Array<[string, string]> {
+    return [...this.recordedPrompts];
+  }
+
+  keys(): Array<[string, string[]]> {
+    return [...this.recordedKeys];
+  }
+
+  notifications(): Array<[string, string, string | null]> {
+    return [...this.recordedNotifications];
+  }
+
+  getSplits(): Array<[string, string]> {
+    return [...this.splits];
+  }
+
+  getMoves(): Array<[string, MoveTo]> {
+    return [...this.moves];
+  }
+
+  // --- HerdrClient methods ---
+
+  async agentStart(
+    name: string,
+    kind: string,
+    pane: string,
+    _timeoutMs: number,
+    agentArgs: readonly string[] = [],
+  ): Promise<Reply> {
+    const canned = this.checkFault(Verb.Start);
+    if (canned) return canned;
+
+    const existing = this.agents.get(name);
+    if (existing) {
+      if (existing.kind !== kind || existing.pane !== pane) {
+        return Reply.err(NAME_CLASH);
+      }
+      return Reply.ok(JSON.stringify({ result: { name, kind, pane_id: pane, status: existing.status } }));
+    }
+    for (const a of this.agents.values()) {
+      if (a.pane === pane) return Reply.err(PANE_BUSY);
+    }
+
+    const blocked = this.blockNextStart;
+    this.blockNextStart = false;
+    const status = blocked ? "blocked" : "ready";
+    this.agents.set(name, {
+      kind,
+      pane,
+      status,
+      startArgs: [...agentArgs],
+      script: [],
+    });
+    if (blocked) {
+      return Reply.err("agent_not_ready");
+    }
+    return Reply.ok(JSON.stringify({ result: { name, kind, pane_id: pane, status } }));
+  }
+
+  async agentGet(name: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.Get);
+    if (canned) return canned;
+    const a = this.agents.get(name);
+    if (!a) return Reply.err("not_found");
+    return Reply.ok(
+      JSON.stringify({
+        result: {
+          name,
+          kind: a.kind,
+          pane_id: a.pane,
+          status: a.status,
+        },
+      }),
+    );
+  }
+
+  async agentList(): Promise<Reply> {
+    const canned = this.checkFault(Verb.List);
+    if (canned) return canned;
+    const agents = [...this.agents.entries()].map(([name, a]) => ({
+      name,
+      kind: a.kind,
+      pane_id: a.pane,
+      status: a.status,
+    }));
+    return Reply.ok(JSON.stringify({ result: { agents } }));
+  }
+
+  async agentWait(name: string, until: readonly string[], _timeoutMs: number): Promise<Reply> {
+    const canned = this.checkFault(Verb.Wait);
+    if (canned) return canned;
+    const a = this.agents.get(name);
+    if (!a) return Reply.err("not_found");
+    const targets = until.length > 0 ? until : ["idle", "blocked", "exited"];
+    if (!targets.includes(a.status) && a.script.length > 0) {
+      a.status = a.script.shift()!;
+    }
+    if (targets.includes(a.status)) {
+      return Reply.ok(JSON.stringify({ result: { name, status: a.status } }));
+    }
+    return Reply.err("timeout");
+  }
+
+  async agentPrompt(
+    name: string,
+    text: string,
+    wait?: { until: readonly string[]; timeoutMs: number },
+  ): Promise<Reply> {
+    const canned = this.checkFault(Verb.Prompt);
+    if (canned) return canned;
+    const a = this.agents.get(name);
+    if (!a) return Reply.err("not_found");
+    if (a.status === "blocked") return Reply.err("agent_blocked");
+    this.recordedPrompts.push([name, text]);
+    const loseMode = this.lose.get(name);
+    if (loseMode) {
+      if (loseMode === "until_enter") {
+        this.awaitingEnter.add(name);
+      }
+      if (wait) return Reply.err("timeout");
+      return Reply.ok(JSON.stringify({ result: { name, status: a.status } }));
+    }
+    a.status = "working";
+    if (wait) {
+      return this.agentWait(name, wait.until, wait.timeoutMs);
+    }
+    return Reply.ok(JSON.stringify({ result: { name, status: a.status } }));
+  }
+
+  async agentSendKeys(name: string, keys: readonly string[]): Promise<Reply> {
+    const canned = this.checkFault(Verb.SendKeys);
+    if (canned) return canned;
+    const a = this.agents.get(name);
+    if (!a) return Reply.err("not_found");
+    this.recordedKeys.push([name, [...keys]]);
+    if (keys.includes("enter") && this.awaitingEnter.has(name)) {
+      this.awaitingEnter.delete(name);
+      a.status = "working";
+    }
+    const target = this.idleOn.get(name);
+    if (target && target.length === keys.length && target.every((k, i) => k === keys[i])) {
+      a.status = "idle";
+    }
+    return Reply.ok(JSON.stringify({ result: { ok: true } }));
+  }
+
+  async notificationShow(title: string, body: string, sound?: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.NotificationShow);
+    if (canned) return canned;
+    this.recordedNotifications.push([title, body, sound ?? null]);
+    return Reply.ok(JSON.stringify({ result: { ok: true } }));
+  }
+
+  async paneSplit(target: string, dir: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneSplit);
+    if (canned) return canned;
+    const tab = this.panes.get(target);
+    if (!tab) return Reply.err("not_found");
+    this.nextId += 1;
+    const pane = `p${this.nextId}`;
+    this.panes.set(pane, tab);
+    this.order.push(pane);
+    this.splits.push([target, dir]);
+    return Reply.ok(JSON.stringify({ result: { pane_id: pane, tab_id: tab } }));
+  }
+
+  async paneSplitIn(target: string, dir: string, cwd: string): Promise<Reply> {
+    const reply = await this.paneSplit(target, dir);
+    if (reply.ok) {
+      try {
+        const parsed = JSON.parse(reply.body) as { result?: { pane_id?: string } };
+        if (parsed.result?.pane_id) {
+          this.splitCwds.push([parsed.result.pane_id, cwd]);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return reply;
+  }
+
+  async paneClose(pane: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneClose);
+    if (canned) return canned;
+    const tab = this.panes.get(pane);
+    if (!tab) return Reply.err("not_found");
+    this.panes.delete(pane);
+    this.foreign.delete(pane);
+    this.meta.delete(pane);
+    this.pids.delete(pane);
+    for (const [name, a] of this.agents.entries()) {
+      if (a.pane === pane) this.agents.delete(name);
+    }
+    this.dropIfEmpty(tab);
+    return Reply.ok(JSON.stringify({ result: { closed: pane } }));
+  }
+
+  async paneList(): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneList);
+    if (canned) return canned;
+    const panes = this.order
+      .filter((id) => this.panes.has(id))
+      .map((paneId) => {
+        const tabId = this.panes.get(paneId)!;
+        const wsId = this.wsOf(tabId);
+        const m = this.meta.get(paneId);
+        return {
+          pane_id: paneId,
+          tab_id: tabId,
+          tab_label: this.tabs.get(tabId) ?? "",
+          workspace_id: wsId,
+          workspace_label: this.wsLabel(wsId),
+          tokens: m?.tokens ?? {},
+          display_agent: m?.display ?? null,
+          status: this.seededStatus.get(paneId) ?? "idle",
+        };
+      });
+    return Reply.ok(JSON.stringify({ result: { panes } }));
+  }
+
+  async tabCreate(name: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.TabCreate);
+    if (canned) return canned;
+    const tab = this.newTab("w1", name);
+    this.nextId += 1;
+    const pane = `p${this.nextId}`;
+    this.panes.set(pane, tab);
+    this.order.push(pane);
+    return Reply.ok(JSON.stringify({ result: { tab_id: tab, pane_id: pane, label: name } }));
+  }
+
+  async tabClose(tab: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.TabClose);
+    if (canned) return canned;
+    if (!this.tabs.has(tab)) return Reply.err("not_found");
+    for (const [p, t] of [...this.panes.entries()]) {
+      if (t === tab) this.panes.delete(p);
+    }
+    this.tabs.delete(tab);
+    this.tabWs.delete(tab);
+    return Reply.ok(JSON.stringify({ result: { closed: tab } }));
+  }
+
+  async tabList(): Promise<Reply> {
+    const canned = this.checkFault(Verb.TabList);
+    if (canned) return canned;
+    const tabs = [...this.tabs.entries()].map(([tabId, label]) => ({
+      tab_id: tabId,
+      label,
+      workspace_id: this.wsOf(tabId),
+    }));
+    return Reply.ok(JSON.stringify({ result: { tabs } }));
+  }
+
+  async paneGet(pane: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneGet);
+    if (canned) return canned;
+    const tabId = this.panes.get(pane);
+    if (!tabId) return Reply.err("not_found");
+    const wsId = this.wsOf(tabId);
+    const m = this.meta.get(pane);
+    return Reply.ok(
+      JSON.stringify({
+        result: {
+          pane_id: pane,
+          tab_id: tabId,
+          workspace_id: wsId,
+          tokens: m?.tokens ?? {},
+          display_agent: m?.display ?? null,
+        },
+      }),
+    );
+  }
+
+  async paneMove(pane: string, to: MoveTo): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneMove);
+    if (canned) return canned;
+    const oldTab = this.panes.get(pane);
+    if (!oldTab) return Reply.err("not_found");
+    this.moves.push([pane, to]);
+    if (to.kind === "new_tab") {
+      const ws = to.workspace ?? this.wsOf(oldTab);
+      const tab = this.newTab(ws, to.label);
+      this.panes.set(pane, tab);
+    } else if (to.kind === "new_workspace") {
+      const ws = this.workspaceNamed(to.label);
+      const tab = this.newTab(ws, to.tabLabel);
+      this.panes.set(pane, tab);
+    } else {
+      this.panes.set(pane, to.tab);
+    }
+    this.dropIfEmpty(oldTab);
+    return Reply.ok(JSON.stringify({ result: { pane_id: pane, tab_id: this.panes.get(pane) } }));
+  }
+
+  async workspaceList(): Promise<Reply> {
+    const canned = this.checkFault(Verb.WorkspaceList);
+    if (canned) return canned;
+    if (!this.workspaces.has("w1")) {
+      this.workspaces.set("w1", "main");
+    }
+    const workspaces = [...this.workspaces.entries()].map(([workspaceId, label]) => ({
+      workspace_id: workspaceId,
+      label,
+    }));
+    return Reply.ok(JSON.stringify({ result: { workspaces } }));
+  }
+
+  async paneReportMetadata(
+    pane: string,
+    _source: string,
+    tokens: readonly (readonly [string, string])[],
+    display?: string,
+  ): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneReportMetadata);
+    if (canned) return canned;
+    if (!this.panes.has(pane)) return Reply.err("not_found");
+    const entry = this.meta.get(pane) ?? { tokens: {} };
+    for (const [k, v] of tokens) {
+      entry.tokens[k] = v;
+    }
+    if (display !== undefined) {
+      entry.display = display;
+    }
+    this.meta.set(pane, entry);
+    return Reply.ok(JSON.stringify({ result: { ok: true } }));
+  }
+
+  async paneRead(pane: string, _lines: number): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneRead);
+    if (canned) return canned;
+    const script = this.textScript.get(pane);
+    if (script && script.length > 0) {
+      const val = script.length > 1 ? script.shift()! : script[0]!;
+      return Reply.ok(val);
+    }
+    return Reply.ok(this.text.get(pane) ?? "");
+  }
+
+  async paneProcessInfo(pane: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneProcessInfo);
+    if (canned) return canned;
+    if (!this.panes.has(pane)) return Reply.err("not_found");
+    const info = this.pids.get(pane);
+    if (!info) return Reply.err("not_found");
+    return Reply.ok(
+      JSON.stringify({
+        result: {
+          process_info: {
+            shell_pid: info.shellPid,
+            foreground_processes: info.fgPids.map((pid) => ({ pid })),
+          },
+        },
+      }),
+    );
+  }
+}

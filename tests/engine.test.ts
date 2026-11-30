@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DatabaseSync } from "../src/db/sqlite.js";
+import { DatabaseSync } from "../src/core/db/sqlite.js";
 import { Worker } from "node:worker_threads";
 import { expect, test } from "bun:test";
 import {
@@ -11,7 +11,7 @@ import {
   decodeActivityResult, resume, runUntilBlocked, scanDirectoryForDeterminismViolations,
   scanSourceForDeterminismViolations, type Activity, type ActivityRequest, type ActivityResult,
   type Journal, type Workflow, type WorkflowEvent,
-} from "../src/engine/index.js";
+} from "../src/core/engine/index.js";
 
 async function withDirectory(run: (dir: string) => Promise<void>): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "quaqua-engine-"));

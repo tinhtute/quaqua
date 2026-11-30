@@ -3,8 +3,8 @@ import {
   FOREIGN_UID,
   UNMAPPED_PEER,
   type DaemonHost,
-} from "../contracts/index.js";
-import { defaultRunsDir } from "../db/path.js";
+} from "../core/contracts/index.js";
+import { defaultRunsDir } from "../core/db/path.js";
 import {
   call,
   createRequest,
@@ -12,7 +12,7 @@ import {
   RpcError,
   socketPath,
   type JsonValue,
-} from "../rpc/index.js";
+} from "../core/rpc/index.js";
 
 export const VERSION = "3.3.0";
 

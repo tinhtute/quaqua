@@ -1,17 +1,17 @@
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join, relative } from "node:path";
-import type { DatabaseSync } from "../src/db/sqlite.js";
+import type { DatabaseSync } from "../src/core/db/sqlite.js";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { stubEnv, unstubAllEnvs } from "./helpers.js";
 import { Registry } from "../src/cli/index.js";
-import * as config from "../src/config/index.js";
-import type { DaemonCtx, DaemonHost, VerbHandler } from "../src/contracts/index.js";
-import { openDb } from "../src/db/index.js";
-import { FakeHerdr } from "../src/herdr/index.js";
-import { errResponse, okResponse, parseRequestLine, RpcError, socketPath, type RpcRequest } from "../src/rpc/index.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import * as config from "../src/governance/config/index.js";
+import type { DaemonCtx, DaemonHost, VerbHandler } from "../src/core/contracts/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { FakeHerdr } from "../src/orchestration/herdr/index.js";
+import { errResponse, okResponse, parseRequestLine, RpcError, socketPath, type RpcRequest } from "../src/core/rpc/index.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 const fixturePath = fileURLToPath(new URL("./fixtures/team.toml", import.meta.url));
 const fixture = readFileSync(fixturePath, "utf8");

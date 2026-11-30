@@ -1,14 +1,14 @@
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "bun:test";
-import { seed } from "../src/config/index.js";
-import { openDb } from "../src/db/index.js";
-import { Registry } from "../src/driver/index.js";
-import { Reply } from "../src/herdr/index.js";
-import { byWorkflow, close, open } from "../src/run/index.js";
-import { addArtifact, capture, captureClosed, openSpawned, parse } from "../src/run/capture.js";
-import { runCommand } from "../src/run/show.js";
-import { TestWorkspace } from "../src/testkit/index.js";
+import { seed } from "../src/governance/config/index.js";
+import { openDb } from "../src/core/db/index.js";
+import { Registry } from "../src/orchestration/driver/index.js";
+import { Reply } from "../src/orchestration/herdr/index.js";
+import { byWorkflow, close, open } from "../src/orchestration/run/index.js";
+import { addArtifact, capture, captureClosed, openSpawned, parse } from "../src/orchestration/run/capture.js";
+import { runCommand } from "../src/orchestration/run/show.js";
+import { TestWorkspace } from "./testkit/index.js";
 
 const claude = readFileSync(new URL("./fixtures/run-claude.jsonl", import.meta.url), "utf8");
 const pi = readFileSync(new URL("./fixtures/run-pi.jsonl", import.meta.url), "utf8");
