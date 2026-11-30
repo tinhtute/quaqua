@@ -51,7 +51,7 @@ One box is one unit of work and names its evidence. Check a box only when the ev
 ### Every unit
 - [ ] Branch from the integration base; run targeted lint and tests; keep commits single-purpose and rebased.
 - [ ] Verified at the code-ready head: unit, live, perf. Reviewer verdict clean.
-- [ ] Merge via `quaqua merge <slug> <branch>...`, one unit at a time.
+- [ ] Merge via `quaqua merge '<json>'`, one unit at a time: one request naming `repo`, `integ` and the unit's `branch` in `entries`.
 
 ## <Task as a verb phrase> (<Unit id>)
 
