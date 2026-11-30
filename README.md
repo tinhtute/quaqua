@@ -112,9 +112,9 @@ Herdr call and exports them, so installing the daemon unit (it asks `y/N` when t
 | `.claude/settings.json` | Engine worktree gate: denies the built-in `Agent` tool and routes Bash through the template hook; `templates/workspace/.claude/settings.json` is the workspace copy |
 | `templates/workspace/.claude/skills/herdr-orchestration/` | Worker flow + consolidated command, recovery, and assignment/acceptance references |
 | `quaqua auditor run` | Auditor: read-only drift + pipeline-run audit → `reports/audit-*.md` |
-| `quaqua init`, `templates/workspace/`, seeds embedded from `crates/qq-core/src/init/seeds.rs` | Bootstraps a fresh clone's gitignored personal state (dirs + `memory/rules.md`, `projects/INDEX.md`, `_template.md`, `USER.md`); idempotent, never overwrites |
+| `quaqua init`, `templates/workspace/`, seeds from `src/init/seeds.ts` | Bootstraps a fresh clone's gitignored personal state (dirs + `memory/rules.md`, `projects/INDEX.md`, `_template.md`, `USER.md`); idempotent, never overwrites |
 | `quaqua memory check`, `quaqua memory hook pre\|batch` | CoS memory gate: caps `memory/rules.md` at 2200 and `USER.md` at 1375 Unicode chars, scans both for secrets; `quaqua init` installs the `PreToolUse` (`Write\|Edit\|MultiEdit`) deny and the `PostToolBatch` flag |
-| `tests/` | `hermetic.sh` (strace guard against live-DB opens), `e2e/`, `manual/`; the Rust suite lives in `crates/qq-core/tests/` |
+| `tests/` | TypeScript engine test suite (`bun test`), `e2e/`, `manual/`, and `fixtures/` |
 | `SETUP-PROMPT.md` | Original prompt used to bootstrap this setup |
 | `docs/slp.png` | Diagram: Principal → CoS → Lead → Peers |
 
@@ -127,7 +127,8 @@ them. Bootstrap the skeleton — the dirs plus `memory/rules.md`,
 
 ```bash
 git clone git@github.com:tinhtute/quaqua.git ~/quaqua && cd ~/quaqua
-cargo install --path crates/qq-core --locked   # installs the quaqua binary to ~/.cargo/bin
+bun install --frozen-lockfile && bun run build
+bun link   # installs the quaqua CLI onto PATH (runs via #!/usr/bin/env bun)
 quaqua init
 ```
 
@@ -136,7 +137,7 @@ is safe to re-run after a pull. The one exception is `.claude/settings.json`,
 which it merges into: the two CoS memory hooks are added only when absent and
 every other hook in the file is left alone. Then edit `USER.md` for the workspace, add one
 row per project to `projects/INDEX.md` (copy `projects/_template.md` for the
-card). The seeds are embedded in the binary (`crates/qq-core/src/init/seeds.rs`).
+card). The seeds live in `src/init/seeds.ts`.
 
 The installed hooks enforce AGENTS.md '## Memory'. A `Write`/`Edit`/`MultiEdit`
 that would push `memory/rules.md` past 2200 chars or `USER.md` past 1375, or
@@ -163,50 +164,41 @@ refused untouched, and re-running is a no-op.
 
 ## Install
 
-### From a release (no Rust toolchain)
+### From a release
 
-Each release carries one `tar.gz` per target with a `.sha256` next to it:
-`x86_64-unknown-linux-gnu`, `aarch64-apple-darwin` and `x86_64-apple-darwin`.
-Pick the tag to install and the target of this machine:
+Each release carries a `quaqua-<tag>.tar.gz` bundle (`dist/`, `templates/`, `package.json`, `bun.lock`) with a `.sha256` checksum next to it. Requires [Bun](https://bun.sh) >= 1.2:
 
 ```bash
-tag=v0.1.0                                  # the release tag, e.g. from the releases page
-target=x86_64-unknown-linux-gnu             # or aarch64-apple-darwin, x86_64-apple-darwin
+tag=v3.3.0
 base="https://github.com/tinhtute/quaqua/releases/download/${tag}"
-curl -fsSLO "${base}/quaqua-${tag}-${target}.tar.gz"
-curl -fsSLO "${base}/quaqua-${tag}-${target}.tar.gz.sha256"
-sha256sum -c "quaqua-${tag}-${target}.tar.gz.sha256"   # macOS: shasum -a 256 -c "…"
-tar -xzf "quaqua-${tag}-${target}.tar.gz"               # quaqua, LICENSE, README.md
-install -m 755 quaqua ~/.local/bin/quaqua               # any directory on PATH
+curl -fsSLO "${base}/quaqua-${tag}.tar.gz"
+curl -fsSLO "${base}/quaqua-${tag}.tar.gz.sha256"
+sha256sum -c "quaqua-${tag}.tar.gz.sha256"   # macOS: shasum -a 256 -c "…"
+mkdir -p ~/.local/share/quaqua && tar -xzf "quaqua-${tag}.tar.gz" -C ~/.local/share/quaqua
+(cd ~/.local/share/quaqua && bun install --frozen-lockfile --production && bun link)
 quaqua --version
 ```
 
-A `.sha256` that does not verify means a truncated download or a corrupted
-archive: delete both files and download again.
-
-Releasing is one tag push: `.github/workflows/release.yml` builds the three
-targets on a `v*` tag, checksums each archive, and publishes them to the GitHub
-release. Re-running the job for the same tag overwrites the assets instead of
-duplicating them, so a tag that failed halfway is repaired by re-running.
+Releasing is one tag push: `.github/workflows/release.yml` verifies the tag matches `package.json`, builds and tests with Bun, checksums the archive, and publishes it to the GitHub release.
 
 ### From source
 
-Requires a Rust toolchain (install `rustup` if `cargo --version` fails).
+Requires [Bun](https://bun.sh) >= 1.2 (recommended `1.3.4`).
 
 ```bash
 git clone git@github.com:tinhtute/quaqua.git ~/quaqua && cd ~/quaqua
-cargo install --path crates/qq-core --locked   # installs the quaqua binary to ~/.cargo/bin
-~/.cargo/bin/quaqua --version   # verify; an interactive `quaqua` shell function can shadow the binary, so call it by path
+bun install --frozen-lockfile
+bun run typecheck && bun run build
+bun link
+quaqua --version
 quaqua init     # dirs + rules.md, INDEX.md, _template.md, USER.md
 ```
 
 Schedule `quaqua auditor run` (07:00 and 19:00) with your own user systemd timer or LaunchAgent; the repo ships no installer. `quaqua` and `claude` must be on the unit's PATH, and the unit needs `QUAQUA_HOME` (or `QUAQUA_RUNS_DIR` for the runs dir alone) only when the workspace is not `$HOME/quaqua`; the root does not depend on the working directory.
 
-Tests: `cargo test --locked -p qq-core`. `tests/hermetic.sh` (needs `strace`) runs the suite under a tracer and fails if any test opens the live workspace database.
+Tests: `bun test` (or `bun run test`).
 
-CI: `.github/workflows/test.yml` runs `cargo test --locked` and actionlint on every PR
-and push to `main`; `.github/workflows/release.yml` runs on a `v*` tag and builds and
-publishes the release.
+CI: `.github/workflows/test.yml` runs `bun run typecheck`, `bun run build`, `bun test`, `cos-memory` mod tests, and `actionlint` on every PR and push to `main`; `.github/workflows/release.yml` runs on a `v*` tag and publishes the release.
 
 Run CoS (Quả Quả) from `~/quaqua` inside Herdr (`HERDR_ENV=1`); it spawns project Leads with
 `quaqua lead spawn <slug> --task "<kickoff>"` (without `--task` the command prints the

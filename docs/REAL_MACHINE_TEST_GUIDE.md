@@ -1,6 +1,6 @@
 # Hướng dẫn kiểm thử Quaqua TypeScript trên máy thật
 
-Tài liệu này gom toàn bộ các bước kiểm thử thủ công trên máy thật (Linux hoặc macOS) sau khi migrate toàn bộ 22 module từ `crates/qq-core` sang `ts/` trên nhánh `migrate/typescript`.
+Tài liệu này gom toàn bộ các bước kiểm thử thủ công trên máy thật (Linux hoặc macOS) sau khi migrate toàn bộ 22 module sang TypeScript/Bun (ở root repo) trên nhánh `migrate/typescript`.
 
 ## Yêu cầu môi trường
 
@@ -12,7 +12,6 @@ Tài liệu này gom toàn bộ các bước kiểm thử thủ công trên máy
 ## 0. Build và chạy bộ test tự động (không cần Herdr)
 
 ```sh
-cd ts
 bun install --frozen-lockfile
 bun run typecheck
 bun run build
@@ -23,7 +22,7 @@ bun dist/main.js --version
 Đặt alias tạm cho CLI TypeScript vừa build (dùng xuyên suốt các bước bên dưới):
 
 ```sh
-QUAQUA="bun /absolute/path/to/quaqua/ts/dist/main.js"
+QUAQUA="bun /absolute/path/to/quaqua/dist/main.js"
 ```
 
 > **Lưu ý về `merge.check`:** `quaqua merge` tạo một git worktree mới (không có `node_modules/`). Với repo Bun/TypeScript, cấu hình `merge.check` phải cài dependency trước khi test — mặc định dùng `bun install --frozen-lockfile && bun run test` (hoặc `cd ts && bun install --frozen-lockfile && bun run test` khi package nằm dưới `ts/`).
