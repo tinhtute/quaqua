@@ -1,0 +1,8 @@
+[Unit]
+Description=Snapshot ~/quaqua — workspace tree plus a consistent SQLite copy
+
+[Service]
+Type=oneshot
+ExecStart=%h/quaqua/scripts/backup/backup.sh
+Nice=10
+IOSchedulingClass=idle
