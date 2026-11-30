@@ -112,8 +112,8 @@ async function findWorktree(repo: string, integRef: string): Promise<string | un
 }
 
 export const INTEG_CHECK_CMD = "cargo check --workspace --locked";
-export const BUN_INTEG_CHECK_CMD = "bun install --frozen-lockfile && bun test";
-export const BUN_SUBDIR_INTEG_CHECK_CMD = "cd ts && bun install --frozen-lockfile && bun test";
+export const BUN_INTEG_CHECK_CMD = "bun install --frozen-lockfile && bun run test";
+export const BUN_SUBDIR_INTEG_CHECK_CMD = "cd ts && bun install --frozen-lockfile && bun run test";
 export const TS_INTEG_CHECK_CMD = "npm ci && npm test";
 export const TS_SUBDIR_INTEG_CHECK_CMD = "cd ts && npm ci && npm test";
 

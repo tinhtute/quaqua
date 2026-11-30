@@ -26,7 +26,7 @@ bun dist/main.js --version
 QUAQUA="bun /absolute/path/to/quaqua/ts/dist/main.js"
 ```
 
-> **Lưu ý về `merge.check`:** `quaqua merge` tạo một git worktree mới (không có `node_modules/`). Với repo Bun/TypeScript, cấu hình `merge.check` phải cài dependency trước khi test — mặc định dùng `bun install --frozen-lockfile && bun test` (hoặc `cd ts && bun install --frozen-lockfile && bun test` khi package nằm dưới `ts/`).
+> **Lưu ý về `merge.check`:** `quaqua merge` tạo một git worktree mới (không có `node_modules/`). Với repo Bun/TypeScript, cấu hình `merge.check` phải cài dependency trước khi test — mặc định dùng `bun install --frozen-lockfile && bun run test` (hoặc `cd ts && bun install --frozen-lockfile && bun run test` khi package nằm dưới `ts/`).
 
 ---
 
