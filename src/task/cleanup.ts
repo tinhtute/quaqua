@@ -101,16 +101,20 @@ function dirtyPaths(tree: string): string[] {
 }
 /**
  * Remove the cleaned worker's code-lookup home. Returns a reason when it could not be removed,
- * so the caller can refuse to report a cleanup that left the home behind.
+ * so the caller can refuse to report a cleanup that left the home behind. The reason carries the
+ * manual fix: the row stays open, and an open name is exempt from the sweep, so nothing else will
+ * ever retry this home.
  */
 function dropLookupHome(db: DatabaseSync, name: string): string | undefined {
   const base = lookupBase(db);
   if (base === undefined) return undefined;
+  const home = lookupHome(base, name) ?? path.join(base, LOOKUP_DIR, name);
   try {
     removeLookupHome(base, name);
     return undefined;
   } catch (err) {
-    return `lookup home ${lookupHome(base, name) ?? path.join(base, LOOKUP_DIR, name)}: ${message(err)}`;
+    return `lookup home ${home}: ${message(err)} (the row stays open and the sweep skips open names:`
+      + ` fix by hand with \`chmod -R u+w ${home} && rm -rf ${home}\`, then retry)`;
   }
 }
 /** Reclaim homes of workers that are no longer open; never one that is open. */
@@ -150,8 +154,11 @@ async function worker(db: DatabaseSync, panes: GridPaneOps, live: HerdrClient | 
   }
   if (repoOk) git(repo, ["worktree", "prune"]);
   removeSidecars(target.runsDir, name);
-  const strayHome = dropLookupHome(db, name);
+  // The pane is checked before the home goes: an unverified release means a process may still be
+  // running in that home, and a home taken out from under a live Serena is worse than one left
+  // behind for the next sweep.
   const remains = await paneRemains(panes, release);
+  const strayHome = remains.length ? undefined : dropLookupHome(db, name);
   if (fs.existsSync(worktree)) remains.push(`worktree ${worktree}`);
   if (strayHome !== undefined) remains.push(strayHome);
   if (remains.length) throw remainsError(remains);
@@ -253,8 +260,9 @@ export function cleanupOrphanLive(db: DatabaseSync, panes: GridPaneOps, live: He
     const release = await releasePane(db, panes, live, scope, name, false);
     if (!release.closed && !release.unverified) throw noAgent(name);
     removeSidecars(runs, name);
-    const strayHome = dropLookupHome(db, name);
+    // Same order as worker(): the home is only dropped once the pane is confirmed gone.
     const remains = await paneRemains(panes, release);
+    const strayHome = remains.length ? undefined : dropLookupHome(db, name);
     if (strayHome !== undefined) remains.push(strayHome);
     if (remains.length) throw remainsError(remains);
     if (spend != null) await deps.closeRun(db, spend, "cleaned_up", nowMs);
