@@ -21,6 +21,11 @@ const FENCE_PREFIXES: readonly string[] = [
   "src/orchestration/merge/",
   "src/daemon/",
   "src/core/db/sql/",
+  // Keep pre-reorganization paths fenced for PRs branched before the src/ grouping refactor.
+  "src/authority/",
+  "src/identity/",
+  "src/merge/",
+  "src/db/sql/",
   "templates/workspace/scripts/hooks/",
   "templates/workspace/.claude/",
   ".github/",
@@ -30,6 +35,7 @@ const FENCE_FILES: readonly string[] = [
   ".claude/settings.json",
   "templates/workspace/AGENTS.md",
   "src/orchestration/driver/claude.ts",
+  "src/driver/claude.ts",
 ];
 
 const TIER_RANK: Record<Tier, number> = { low: 0, medium: 1, high: 2 };

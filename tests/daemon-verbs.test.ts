@@ -181,6 +181,8 @@ describe("daemon/memory_write verb", () => {
 describe("daemon/pr_merge & push_door", () => {
   it("fencePath, diffPaths, and prTier elevate fence paths to high", () => {
     expect(fencePath("src/daemon/index.ts")).toBe(true);
+    expect(fencePath("src/governance/authority/gate.ts")).toBe(true);
+    expect(fencePath("src/authority/gate.ts")).toBe(true);
     expect(fencePath("templates/workspace/AGENTS.md")).toBe(true);
     expect(fencePath(".github/workflows/ci.yml")).toBe(true);
     expect(fencePath("README.md")).toBe(false);
