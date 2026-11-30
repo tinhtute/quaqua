@@ -263,7 +263,7 @@ const installPipeline: Install = (registry, daemon) => {
 };
 
 /**
- * Every module's install, mirroring `crates/qq-core/src/cli/mod.rs::MODULES` (22 entries).
+ * Every engine module's install hook (22 entries).
  */
 export const MODULES: readonly Install[] = [
   installWorkerFlow,

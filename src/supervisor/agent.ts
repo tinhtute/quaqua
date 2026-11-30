@@ -196,8 +196,3 @@ export class PiSupervisorAgent implements AgentRunner {
     return answer;
   }
 }
-
-/**
- * Backward-compatible alias backed by `PiSupervisorAgent`.
- */
-export class TemplateAgent extends PiSupervisorAgent {}

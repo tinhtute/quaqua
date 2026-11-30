@@ -18,7 +18,6 @@ mods/
     src/review.js                      the fork and its operations
     src/corrections.js                 correction capture
     tests/                             node --test
-    probe/                             claude plugin test
 ```
 
 ## Install
@@ -67,22 +66,12 @@ Two of these cost real rewrites when guessed, so they are recorded here:
 - **`$.plugin` may only be read as `$.plugin.name` or `$.plugin.root`.** Optional
   chaining on it is a load error, not a style nit.
 
-### Probes
+### Validation
 
 ```
 $ claude plugin validate mods/cos-memory
 (no errors; the hooks module is listed with its events)
-
-$ claude plugin test mods/cos-memory
-probe/load.test.ts:
-(pass) the mod loads and serves memory_add [32.77ms]
- 1 pass
- 0 fail
 ```
-
-`probe/load.test.ts` calls `mcp__cos-memory__memory_add` through the real engine
-and gets this mod's own refusal back, so it fails if the module stops loading or
-the hook stops being wired.
 
 ## The gate
 
