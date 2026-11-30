@@ -102,11 +102,15 @@ export const MCP_TOOL_SPECS: readonly McpVerbToolSpec[] = [
   {
     toolName: "memory_write",
     verb: "memory.write",
-    description: "Write an allowed workspace memory file via the Quaqua daemon (forwards to RPC verb `memory.write`).",
+    description: "Write allowed workspace memory files via the Quaqua daemon (forwards to RPC verb `memory.write`).",
     inputSchema: {
-      file: z.string().optional(),
-      content: z.string().optional(),
-      reason: z.string().optional(),
+      files: z.record(
+        z.string(),
+        z.object({
+          before: z.string(),
+          after: z.string(),
+        }),
+      ),
       args: jsonArgsField,
     },
   },

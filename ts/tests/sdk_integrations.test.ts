@@ -198,9 +198,34 @@ describe("@modelcontextprotocol/sdk daemon MCP server", () => {
         caller: "cos",
       });
 
+      const startRes = await client.callTool({
+        name: "task_start",
+        arguments: {
+          name: "w1",
+          kind: "builder",
+          role: "peer",
+          report: "runs/w1.md",
+          prompt: "implement feature",
+        },
+      });
+      expect(startRes.isError).toBeFalsy();
+      expect(calls[1]).toEqual({
+        verb: "task.start",
+        args: {
+          name: "w1",
+          kind: "builder",
+          role: "peer",
+          report: "runs/w1.md",
+          prompt: "implement feature",
+        },
+        caller: "cos",
+      });
+
       const errRes = await client.callTool({
         name: "memory_write",
-        arguments: { file: "bad.md", content: "x" },
+        arguments: {
+          files: { "memory/notes.md": { before: "", after: "x" } },
+        },
       });
       expect(errRes.isError).toBe(true);
     } finally {
