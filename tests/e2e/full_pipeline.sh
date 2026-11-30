@@ -30,7 +30,7 @@ usage: full_pipeline.sh [--dry-run] [--check] [-h|--help] [part...]      parts: 
   --check     resolve every quaqua verb and flag this script calls against the binary (usage probes in a
               temp workspace); start no herdr, no daemon, no agent, spend nothing. Exit 1 on a miss.
 
-env: QQ (binary, default target/debug/quaqua)  E2E_SCORER (part c: the scorer program `quaqua supervisor score
+env: QQ (CLI entrypoint, default dist/main.js)  E2E_SCORER (part c: the scorer program `quaqua supervisor score
      --scorer` runs, prompt on stdin, JSON {"score":0|1|2,"quote":".."} on stdout; required when part c runs for real,
      not for --check or --dry-run)  E2E_PI_MODEL (model of the pi kind added with `config set`,
      required for a real run)  E2E_PI_EFFORT (default medium)  E2E_TIMEOUT (seconds per wait, default 900; 120 under E2E_STUB=1)
@@ -102,14 +102,14 @@ lookup_hit() {
 }
 
 REPO_ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-QQ=${QQ:-$REPO_ROOT/target/debug/quaqua}
+QQ=${QQ:-$REPO_ROOT/dist/main.js}
 # every pane call cds to the workspace copy first, so QQ must be absolute: resolve a relative path now, or refuse
 case "$QQ" in
   /*) ;;
   */*) qq_dir=$(cd "$(dirname "$QQ")" 2>/dev/null && pwd) || { echo "QQ='$QQ' is relative and its folder does not exist; pass an absolute path, e.g. QQ=\$PWD/$QQ" >&2; exit 2; }
        QQ=$qq_dir/$(basename "$QQ") ;;
   *) qq_abs=$(command -v "$QQ") && case "$qq_abs" in /*) QQ=$qq_abs ;; *) qq_abs= ;; esac
-     [ -n "${qq_abs:-}" ] || { echo "QQ='$QQ' is not an absolute path or a command on PATH; pass an absolute path, e.g. QQ=\$PWD/target/release/quaqua" >&2; exit 2; } ;;
+     [ -n "${qq_abs:-}" ] || { echo "QQ='$QQ' is not an absolute path or a command on PATH; pass an absolute path, e.g. QQ=\$PWD/dist/main.js" >&2; exit 2; } ;;
 esac
 PI_MODEL=${E2E_PI_MODEL:-}
 [ "$STUB" = 1 ] && [ -z "$PI_MODEL" ] && PI_MODEL=stub
@@ -223,7 +223,7 @@ PLAN
 check_cmds() {
   local tmp list line probe miss=0 verb tok spec TMO
   TMO=$(command -v timeout || command -v gtimeout || true)   # macOS has neither by default: the probes are quick usage errors
-  [ -x "$QQ" ] || { echo "no binary at $QQ (cargo build --locked -p qq-core, or set QQ)" >&2; return 1; }
+  [ -x "$QQ" ] || { echo "no binary at $QQ (run bun run build, or set QQ)" >&2; return 1; }
   tmp=$(mktemp -d /tmp/qqchk.XXXXXX)
   list=$(env -u HERDR_SOCKET_PATH -u HERDR_PANE_ID -u QQ_AGENT QUAQUA_HOME="$tmp" QUAQUA_ROOT="$tmp" "$QQ" 2>&1 || true)
   # spec: verb|probe args (space separated, "-" = none)|tokens that must appear (space separated, "-" = none)
@@ -294,7 +294,7 @@ fi
 for need in herdr git sqlite3 python3; do
   command -v "$need" >/dev/null 2>&1 || { echo "missing: $need" >&2; exit 1; }
 done
-[ -x "$QQ" ] || { echo "no binary at $QQ (cargo build --locked -p qq-core, or set QQ)" >&2; exit 1; }
+[ -x "$QQ" ] || { echo "no binary at $QQ (run bun run build, or set QQ)" >&2; exit 1; }
 if [ -z "$PI_MODEL" ] && ! { [ -n "${E2E_REVIEWER_KIND:-}" ] && [ "${PARTS[*]}" = switch ]; }; then
   echo "set E2E_PI_MODEL (model for the pi kind); a claude-only run needs E2E_REVIEWER_KIND=<roster kind> and part switch only" >&2; exit 1
 fi

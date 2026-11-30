@@ -19,7 +19,6 @@ interface FakeAgent {
 
 /**
  * In-memory HerdrClient for unit and integration tests.
- * Mirrors `crates/qq-core/src/herdr/fake.rs`.
  */
 export class FakeHerdr implements HerdrClient {
   private readonly text = new Map<string, string>();

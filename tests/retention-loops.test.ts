@@ -20,7 +20,7 @@ import { extractPrincipleCitations, loadPlaybooks, parsePlaybook } from "../src/
 import { call, createRequest, responseIntoResult } from "../src/rpc/index.js";
 import { inject, setFor } from "../src/skills/index.js";
 import { pullNow, shippedSources } from "../src/source/index.js";
-import { permit, TemplateAgent } from "../src/supervisor/agent.js";
+import { permit, PiSupervisorAgent } from "../src/supervisor/agent.js";
 import { loadRun, SCORE_JOB, scoreNewRuns, scoreRuns } from "../src/supervisor/job.js";
 import { defaults, parseRubrics } from "../src/supervisor/rubric.js";
 import { TestWorkspace } from "../src/testkit/index.js";
@@ -113,7 +113,7 @@ describe("T9 retention loops and local tools", () => {
     });
     const scorer = { score: (_: unknown, run: { runId: number }) =>
       ({ value: 0, quote: run.runId === 1 ? "actual evidence" : " " }) };
-    const agent = new TemplateAgent();
+    const agent = new PiSupervisorAgent();
     const report = await scoreRuns(db, [rubric], scorer, agent, 21);
     expect(report).toMatchObject({ scored: 2, low: 1, errors: [] });
     expect(report.proposals).toHaveLength(1);
@@ -130,7 +130,7 @@ describe("T9 retention loops and local tools", () => {
       calls.push(run.runId);
       throw new Error("scorer unavailable");
     } };
-    const agent = new TemplateAgent();
+    const agent = new PiSupervisorAgent();
     expect((await scoreNewRuns(db, [rubric], scorer, agent, 20)).scored).toBe(0);
     db.exec("UPDATE run SET ended_ms = 25 WHERE id = 3");
     expect((await scoreNewRuns(db, [rubric], scorer, agent, 26)).errors).toEqual(["run 3 'rule-following': scorer unavailable"]);
