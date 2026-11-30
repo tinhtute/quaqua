@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 export function object(value: unknown): Record<string, unknown> | undefined {
@@ -35,18 +35,32 @@ export function writeAtomic(path: string, bytes: string): void {
   }
 }
 
+/**
+ * Whether git repository metadata covers `dir`. It has to be answered without
+ * asking git: a broken `HEAD`, a dubious-ownership refusal and a plain
+ * directory all make `git rev-parse` say "not a git repository", so reading
+ * its message would skip the ignore step on a real worktree. `.git` is a
+ * directory in a clone and a file in a linked worktree; a workspace root that
+ * `quaqua init` seeded has neither.
+ */
+function inRepository(dir: string): boolean {
+  for (let current = resolve(dir); ;) {
+    if (existsSync(join(current, ".git"))) return true;
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
+}
+
 export function excludeFromGit(worktree: string, rel: string): void {
+  // A workspace root need not be in a git repository (`quaqua init` never runs
+  // `git init`): with no metadata there is nothing to ignore and nothing that
+  // could commit the hook, so the file is left where it is. Everywhere else a
+  // git failure is real and must fail the install rather than overwrite a
+  // tracked hook.
+  if (!inRepository(worktree)) return;
   const gitPath = (args: string[]) =>
     execFileSync("git", ["-C", worktree, "rev-parse", ...args], { encoding: "utf8" }).trim();
-  // A workspace root need not be a git worktree (`quaqua init` never runs `git
-  // init`): with no index there is nothing to ignore and nothing to commit, so
-  // the hook is left where it is instead of failing the start.
-  let inside = "";
-  try {
-    inside = execFileSync("git", ["-C", worktree, "rev-parse", "--is-inside-work-tree"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch { return; }
-  if (inside !== "true") return;
   const trackedPath = join(worktree, rel);
   const tracked = execFileSync("git", ["-C", worktree, "ls-files", "--", trackedPath], { encoding: "utf8" });
   if (tracked) throw new Error(`refusing to install hook over tracked file: ${trackedPath}`);

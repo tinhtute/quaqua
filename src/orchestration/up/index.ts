@@ -61,6 +61,9 @@ async function ensureCos(host: UpHost, launch: CosLaunch, { pane, live }: CosPan
   let hook: string | null;
   try { hook = await host.prepare(launch.harness); }
   catch (error) {
+    // A CliError already names its own exit code (`EXIT_UNREACHABLE` for a home
+    // whose database will not open); rewrapping it as 1 would hide that.
+    if (error instanceof CliError) throw error;
     throw new CliError(1, `quaqua up: the CoS (${launch.harness}) cannot start in pane ${pane}: ${message(error)}`);
   }
   const hookNote = hook === null ? "" : ` (${launch.harness} loads its gate from ${hook})`;

@@ -190,6 +190,28 @@ it("installs the harness hook before either start, and names what a failed start
   expect(missing.host.startAgent).not.toHaveBeenCalled();
 });
 
+it("keeps an unopenable database unreachable instead of a bare start failure", async () => {
+  const { host, daemon } = hosts();
+  host.prepare.mockImplementation(() => { throw new CliError(69, "/home/x/runs/qq.db: unable to open database file"); });
+  await expect(up(host, daemon)).rejects.toMatchObject({ code: 69,
+    message: "/home/x/runs/qq.db: unable to open database file" });
+  expect(host.startAgent).not.toHaveBeenCalled();
+
+  const ws = new TestWorkspace("up-prepare-db");
+  try {
+    const gate = join(ws.root, "scripts", "hooks", "herdr-gate.sh");
+    mkdirSync(dirname(gate), { recursive: true });
+    writeFileSync(gate, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    mkdirSync(join(ws.runsDir(), "qq.db"), { recursive: true });
+    const cli = new CliUp(ws.runsDir());
+    cli.setRoot(ws.root);
+    let thrown: unknown;
+    try { cli.prepare("pi"); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(CliError);
+    expect(thrown).toMatchObject({ code: 69 });
+  } finally { ws.cleanup(); }
+});
+
 it("writes the pi gate extension at the workspace root with the configured allowance and leaves Claude alone", () => {
   const ws = new TestWorkspace("up-prepare");
   const db = openDb(ws.dbPath());
