@@ -39,8 +39,8 @@ fi
 QUAQUA="${QUAQUA_BIN:-}"
 if [ -z "$QUAQUA" ] && command -v quaqua >/dev/null 2>&1; then
   QUAQUA="quaqua"
-elif [ -z "$QUAQUA" ] && [ -x "$HOME/.cargo/bin/quaqua" ]; then
-  QUAQUA="$HOME/.cargo/bin/quaqua"
+elif [ -z "$QUAQUA" ] && [ -x "$HOME/.bun/bin/quaqua" ]; then
+  QUAQUA="$HOME/.bun/bin/quaqua"
 fi
 
 if [ -z "$QUAQUA" ] || (! command -v "$QUAQUA" >/dev/null 2>&1 && [ ! -x "$QUAQUA" ]); then
