@@ -1,5 +1,4 @@
-import { Database, type SQLQueryBindings, type Statement } from "bun:sqlite";
-import { fileURLToPath } from "node:url";
+import { Database, constants, type SQLQueryBindings, type Statement } from "bun:sqlite";
 
 export type SQLInputValue = string | number | bigint | Uint8Array | null;
 
@@ -62,11 +61,19 @@ export class DatabaseSync {
   private _open = true;
 
   constructor(location: string | URL, options?: DatabaseSyncOptions) {
-    const path = location instanceof URL ? fileURLToPath(location) : location;
     const isReadOnly = options?.readOnly === true || options?.readonly === true;
-    this.db = isReadOnly
-      ? new Database(path, { readonly: true, strict: true })
-      : new Database(path, { strict: true });
+    const isUri = location instanceof URL || location.startsWith("file:");
+    if (isUri) {
+      const uri = location instanceof URL ? location.href : location;
+      const flags = isReadOnly
+        ? constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI
+        : constants.SQLITE_OPEN_READWRITE | constants.SQLITE_OPEN_CREATE | constants.SQLITE_OPEN_URI;
+      this.db = new Database(uri, flags);
+    } else {
+      this.db = isReadOnly
+        ? new Database(location, { readonly: true, strict: true })
+        : new Database(location, { strict: true });
+    }
     if (!isReadOnly && options?.enableForeignKeyConstraints === false) {
       this.db.exec("PRAGMA foreign_keys = OFF");
     }
