@@ -91,11 +91,68 @@ describe("herdr identity is display only", () => {
     expect(scanCommand(cmd).listed).toHaveLength(1);
     expect(await asWorker(cmd)).toBe("block");
   });
+  it.each([
+    "herdr agent prompt w1 'deploy it'",
+    "herdr agent send-keys w1 enter",
+    "herdr session attach farm",
+    "herdr agent attach w1",
+    "herdr agent clear w1",
+    "herdr agent release-agent w1",
+    "herdr pane send-keys 1-1 x",
+    "herdr pane report-agent-session 1-1 --source anyone --agent claude --agent-session-id abc",
+  ])("is an approval-listed pane action for a worker: %s", async (cmd) => {
+    expect(scanCommand(cmd).listed).toHaveLength(1);
+    expect(await asWorker(cmd)).toBe("block");
+    expect((await asCos(cmd)).kind).toBe("allow");
+  });
   it.each(["herdr pane list", "herdr agent list", "herdr pane get 1-1", "herdr agent explain w1"])(
     "leaves %s alone",
     async (cmd) => {
       expect(scanCommand(cmd).listed).toHaveLength(0);
       expect((await asCos(cmd)).kind).toBe("allow");
+    },
+  );
+});
+
+describe("the CoS and the daemon unit are the CoS's and anh iu's", () => {
+  const asCos = (command: string) =>
+    gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "cos" as const }, bash(command));
+  const asWorker = (command: string) =>
+    gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "other" as const }, bash(command));
+  it.each([
+    "quaqua up",
+    "bun src/main.ts quaqua up",
+    "quaqua call cos.start --pane 1-1",
+    "quaqua call cos.adopt --pane 1-1",
+    "systemctl --user stop quaqua-daemon.service",
+    "systemctl --user restart quaqua-daemon",
+    "systemctl --user kill quaqua-daemon.service",
+    "launchctl bootout gui/501/com.quaqua.daemon",
+    "echo '{}' > runs/cos.binding.json",
+    "rm -f runs/cos.binding.json",
+    "python3 -c \"open('runs/cos.binding.json','w').write('x')\"",
+    "tee runs/cos.binding.json",
+  ])("asks the CoS and blocks a worker: %s", async (cmd) => {
+    expect(scanCommand(cmd).listed.length).toBeGreaterThan(0);
+    expect((await asCos(cmd)).kind).toBe("ask");
+    expect((await asWorker(cmd)).kind).toBe("block");
+  });
+  it.each([
+    "quaqua call caller.lookup",
+    "quaqua call task.list",
+    "herdr pane get 1-1",
+    "herdr agent list",
+    "systemctl --user status quaqua-daemon",
+    "cat runs/cos.binding.json",
+  ])("leaves %s alone", async (cmd) => {
+    expect(scanCommand(cmd).listed).toHaveLength(0);
+    expect((await asCos(cmd)).kind).toBe("allow");
+  });
+  it.each(["herdr server stop", "herdr --session farm server stop"])(
+    "blocks the one command that ends the farm: %s",
+    async (cmd) => {
+      expect((await asCos(cmd)).kind).toBe("block");
+      expect((await asWorker(cmd)).kind).toBe("block");
     },
   );
 });

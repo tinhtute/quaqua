@@ -4,6 +4,7 @@ import type { DatabaseSync } from "../../core/db/sqlite.js";
 import { setTimeout } from "node:timers/promises";
 import { CliError, EXIT_REFUSED, EXIT_UNREACHABLE, rpcCall } from "../../cli/index.js";
 import { DAEMON_START_SEC, daemonStartSec } from "../../governance/config/index.js";
+import { COS_ADOPT, COS_START } from "../../governance/identity/verbs.js";
 import { ProcessServiceRunner, Service, installWith, resolveHerdrEnv,
   type HerdrEnv, type ServiceNames, type ServiceRunner } from "../../daemon/service.js";
 import { REPORT_POLL_MS } from "../../daemon/watch.js";
@@ -16,8 +17,19 @@ export type Ready = "answers" | "refused" | "started" | "unsupported";
 export interface Wait { deadlineMs: number; pollMs: number }
 type Effect<T> = T | Promise<T>;
 
+/** What `cos.start` and `cos.adopt` answer. */
+export interface CosStarted {
+  kind: "started" | "resumed" | "live" | "adopted";
+  pane: string;
+  pid: number | null;
+}
+
 export interface DaemonHost {
   service(): ServiceNames;
+  /** Ask the daemon to start the CoS in `pane`; `resume` is a hint, never proof. */
+  cosStart(pane: string, resume: string | null): Effect<CosStarted>;
+  /** Ask the daemon to bind the harness already running in `pane`. */
+  cosAdopt(pane: string): Effect<CosStarted>;
   ping(): Effect<Ping>;
   unitInstalled(): Effect<boolean>;
   startUnit(): Effect<void>;
@@ -114,6 +126,24 @@ export class ServiceHost implements DaemonHost {
   }
 
   service(): ServiceNames { return this.backend().names(); }
+  cosStart(pane: string, resume: string | null): Promise<CosStarted> {
+    const body: Record<string, string> = { pane };
+    if (resume !== null && resume.length > 0) body.resume = resume;
+    return this.cos(COS_START, body);
+  }
+  cosAdopt(pane: string): Promise<CosStarted> {
+    return this.cos(COS_ADOPT, { pane });
+  }
+  private async cos(verb: string, body: Record<string, string>): Promise<CosStarted> {
+    const out = await rpcCall({ runsDir: this.runsDir }, verb, body);
+    const v = out && typeof out === "object" && !Array.isArray(out) ? (out as Record<string, unknown>) : {};
+    const kind = v.kind;
+    return {
+      kind: kind === "resumed" || kind === "live" || kind === "adopted" || kind === "started" ? kind : "started",
+      pane: typeof v.pane === "string" ? v.pane : body.pane!,
+      pid: typeof v.pid === "number" ? v.pid : null,
+    };
+  }
   async ping(): Promise<Ping> {
     try {
       await rpcCall({ runsDir: this.runsDir }, "ping");

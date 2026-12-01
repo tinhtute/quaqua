@@ -62,9 +62,13 @@ export function cosPane(lists: PaneLists, workspace: string, recorded?: CosIdent
   const live = (pane: string) => agentInPaneJson(lists.agents, pane);
   const tagged = cands.find((p) => p.role === "cos");
   if (tagged) return { pane: tagged.id, live: live(tagged.id) !== null };
-  if (recorded && cands.some((p) => p.id === recorded.paneId) &&
-      live(recorded.paneId)?.session === recorded.agentSession) {
-    return { pane: recorded.paneId, live: true };
+  if (recorded && cands.some((p) => p.id === recorded.paneId)) {
+    // A binding's pane is the CoS pane; a harness that reports no session (Pi)
+    // records an empty one, and the pane still wins.
+    const agent = live(recorded.paneId);
+    if (recorded.agentSession === "" ? agent !== null : agent?.session === recorded.agentSession) {
+      return { pane: recorded.paneId, live: true };
+    }
   }
   const pane = cands[0]!.id;
   return { pane, live: live(pane) !== null };
@@ -92,33 +96,12 @@ export interface UpHost {
   agentInPane(pane: string): Effect<Agent | null>;
   /** Install the hook the launch names into the workspace root; null when the harness boots without one. */
   prepare(harness: string): Effect<string | null>;
-  startAgent(name: string, kind: string, pane: string, args: readonly string[], dialog: boolean): Effect<void>;
   focus(pane: string): Effect<void>;
   attach(): Effect<void>;
   line(text: string): void;
 }
 
-const START_TIMEOUT_MS = 60_000;
 export const SERVER_LOG = "herdr-server.log";
-
-type Invoke = (args: readonly string[]) => Promise<Reply>;
-async function acceptTrustDialog(invoke: Invoke, name: string, pane: string): Promise<void> {
-  const call = (args: string[]) => invoke(args).catch(() => null);
-  const read = (lines: string) => call(["pane", "read", pane, "--source", "recent-unwrapped", "--lines", lines]);
-  let drawn = "";
-  for (let index = 0; index <= 10; index++) {
-    const reply = await read("40");
-    if (reply?.ok && reply.body.trim()) { drawn = reply.body; break; }
-    if (index < 10) await setTimeout(100);
-  }
-  if (!drawn.includes("trust") || !(await call(["agent", "send-keys", name, "down", "enter"]))?.ok) return;
-  for (let index = 0; index < 60; index++) {
-    const reply = await read("12");
-    if (reply?.ok && reply.body.trim() && !reply.body.includes("trust") &&
-        (await call(["agent", "wait", name, "--until", "idle", "--timeout", "1000"]))?.ok) return;
-    if (index < 59) await setTimeout(500);
-  }
-}
 
 export class CliUp implements UpHost {
   bin = process.env.HERDR_BIN_PATH || "herdr";
@@ -283,28 +266,6 @@ export class CliUp implements UpHost {
       return typeof allow === "string" ? allow : "all";
     } finally { conn.close(); }
   }
-  async startAgent(name: string, kind: string, pane: string, args: readonly string[], dialog: boolean): Promise<void> {
-    if (await this.agentInPane(pane)) return;
-    const reply = await this.herdr(["agent", "start", name, "--kind", kind, "--pane", pane,
-      "--timeout", String(START_TIMEOUT_MS), "--", ...args], START_TIMEOUT_MS + 5_000);
-    if (reply.ok) return;
-    if (reply.errorCode() === "agent_not_ready") {
-      if (dialog) await acceptTrustDialog((args) => this.herdr(args), name, pane);
-      if (await this.agentInPane(pane)) return;
-    }
-    // `agent start` says only that it timed out; the harness's own last words
-    // (a missing extension, a bad flag) are what actually explains the failure.
-    const tail = await this.paneTail(pane);
-    throw new Error(tail ? `${reply.body.trim()}: ${tail}` : reply.body.trim());
-  }
-
-  private async paneTail(pane: string, lines = 12): Promise<string> {
-    const reply = await this.herdr(["pane", "read", pane, "--source", "recent-unwrapped", "--lines", String(lines)])
-      .catch(() => null);
-    if (!reply?.ok) return "";
-    return reply.body.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).slice(-4).join(" | ");
-  }
-
   private async verb(args: string[]): Promise<void> {
     const reply = await this.herdr(args);
     if (!reply.ok) throw new Error(reply.body.trim());

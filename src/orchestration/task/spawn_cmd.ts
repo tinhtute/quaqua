@@ -320,7 +320,7 @@ async function liveWith<T>(env: CliEnv, deps: SpawnCommandDeps, herdr: HerdrClie
   anchor: string | null | undefined, claim: string | null | undefined, run: (ctx: Ctx) => Promise<T>): Promise<T> {
   const db = wrap(() => openDb(path.join(env.runsDir, DB_FILE)), "database: ");
   try {
-    const who = await new HerdrPeers(herdr).resolve({ pid, uid: ownUid() }).catch((err: unknown) =>
+    const who = await new HerdrPeers(herdr, env.runsDir).resolve({ pid, uid: ownUid() }).catch((err: unknown) =>
       fail(err instanceof RpcError ? err.toJSON().message : message(err)));
     if (claim != null && claim !== who) fail(`QQ_AGENT claims '${claim}' but this pane runs '${who}'`);
     return await run({ db, herdr, deps, runsDir: env.runsDir, caller: who === "cos" ? null : who, anchor, nowMs: Date.now() });

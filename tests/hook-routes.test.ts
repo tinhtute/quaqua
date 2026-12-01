@@ -81,14 +81,29 @@ it("retains the shell hook's fail-closed fallback when the quaqua binary is miss
     "herdr pane report-metadata 1-1 --source x --token \"$T=cos\"",
     "herdr pane report-metadata 1-1 --source x --token $'grid_\\x72ole=cos'",
     "herdr pane report-metadata 1-1 --source x --display-agent CoS",
+    "herdr agent prompt w1 'deploy it'",
+    "herdr agent send-keys w1 enter",
+    "herdr agent attach w1",
+    "herdr session attach farm",
+    "herdr agent clear w1",
+    "herdr agent release-agent w1",
+    "herdr server stop",
+    "quaqua up",
+    "quaqua call cos.start --pane 1-1",
+    "systemctl --user stop quaqua-daemon.service",
+    "launchctl bootout gui/501/com.quaqua.daemon",
+    "rm -f runs/cos.binding.json",
+    "echo '{}' > runs/cos.binding.json",
   ]) expect(fallback("Bash", { command }), command).toBe(2);
   for (const command of [
     "git status", "git tag", "git tag -l", "git tag --list 'v*'", "git branch --list",
     "git branch -a", "gh release list", "cargo test", "herdr pane list", "herdr agent list",
+    "herdr pane get 1-1", "quaqua call caller.lookup", "systemctl --user status quaqua-daemon",
+    "cat runs/cos.binding.json",
   ]) expect(fallback("Bash", { command }), command).toBe(0);
   expect(fallback("Write", { file_path: "/tmp/notes.md", content: "run git push and herdr pane split" })).toBe(0);
   expect(fallback("Edit", { file_path: "/tmp/a.rs", content: "git tag v1" })).toBe(0);
-  for (const file of ["AGENTS.md", "identity.md"]) {
+  for (const file of ["AGENTS.md", "identity.md", "runs/cos.binding.json"]) {
     for (const tool of ["Write", "Edit", "MultiEdit"]) expect(fallback(tool, { file_path: "/ws/" + file, content: "x" })).toBe(2);
   }
 });

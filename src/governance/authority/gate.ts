@@ -19,6 +19,7 @@ const block = (reason: string): Verdict => ({ kind: "block", reason });
 const ask = (reason: string): Verdict => ({ kind: "ask", reason });
 const instruction = (): Hit => ({ action: Action.InstructionFile, reason: "approval list: the CoS's live instruction files" });
 const memory = (): Hit => ({ action: "memory", reason: "the CoS's memory files" });
+const record = (): Hit => ({ action: Action.DbWrite, reason: "approval list: the CoS binding belongs to the daemon" });
 const noCaller = "blocked: the quaqua daemon did not identify the caller (daemon down or unmapped peer); start the daemon, or report to the CoS";
 
 const outward = [
@@ -54,6 +55,8 @@ function liveKind(root: string, path: string): Live | undefined {
 
 function editHit(root: string | undefined, file: string, cwd: string, loose: boolean): Hit | undefined {
   const path = expandHome(file);
+  // The binding names the CoS by pid, so writing it is a daemon-file write.
+  if (/^\.?cos\.(?:binding|identity)\.json(?:\.tmp)?$/.test(basename(path))) return record();
   const live = root === undefined ? undefined : liveKind(root, resolve(cwd, path));
   if (live === "memory") return memory();
   if (live === "instruction" || ((loose || root === undefined) && instructionFiles.includes(basename(path)))) return instruction();

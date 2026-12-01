@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { outputWithin } from "../../core/proc.js";
 
 export const PANE_BUSY = "pane_busy";
@@ -159,6 +160,49 @@ export async function promptLanded(
       },
       body,
     };
+  }
+}
+
+/**
+ * Answers the first-run trust dialog a harness draws in its pane (`down` then
+ * `enter`), then waits for it to leave the pane. Best effort: a pane with no
+ * dialog, or keys that do not land, return without throwing.
+ */
+export async function acceptTrustDialog(
+  client: Pick<HerdrClient, "paneRead" | "agentSendKeys" | "agentWait">,
+  name: string,
+  pane: string,
+): Promise<void> {
+  const read = async (lines: number): Promise<string> => {
+    try {
+      const reply = await client.paneRead(pane, lines);
+      return reply.ok ? reply.body : "";
+    } catch {
+      return "";
+    }
+  };
+  let drawn = "";
+  for (let index = 0; index <= 10; index++) {
+    drawn = (await read(40)).trim();
+    if (drawn) break;
+    if (index < 10) await delay(100);
+  }
+  if (!drawn.includes("trust")) return;
+  try {
+    if (!(await client.agentSendKeys(name, ["down", "enter"])).ok) return;
+  } catch {
+    return;
+  }
+  for (let index = 0; index < 60; index++) {
+    const tail = (await read(12)).trim();
+    if (tail && !tail.includes("trust")) {
+      try {
+        if ((await client.agentWait(name, ["idle"], 1_000)).ok) return;
+      } catch {
+        return;
+      }
+    }
+    if (index < 59) await delay(500);
   }
 }
 

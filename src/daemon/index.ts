@@ -144,6 +144,10 @@ export const PRINCIPAL_READ_VERBS: ReadonlySet<string> = new Set([
   "proposal.get",
   "setting.list",
   "setting.get",
+  // `quaqua up` runs outside every pane, so the gate names it the Principal: these
+  // two verbs refuse any caller that resolves to a pane, and up is that caller.
+  "cos.start",
+  "cos.adopt",
 ]);
 
 export interface DaemonOptions {

@@ -9,6 +9,9 @@ import { openDb } from "../src/core/db/index.js";
 import { farmOf } from "../src/governance/identity/index.js";
 import { TestWorkspace } from "./testkit/index.js";
 import { CliUp, CONFIRM_GUARD_KEY, agentInPaneJson, cosPane, up, upCmd, type UpHost } from "../src/orchestration/up/index.js";
+import { CosBindings, COS_START, startCos } from "../src/governance/identity/index.js";
+import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
+import { PRINCIPAL } from "../src/core/contracts/index.js";
 import { CONFIRM_GUARD_KEY as SPAWN_CONFIRM_GUARD_KEY } from "../src/orchestration/task/spawn_cmd.js";
 import { ServiceHost, ensureAnswers, waitBudget, type DaemonHost, type Ping } from "../src/orchestration/up/daemon.js";
 
@@ -32,12 +35,14 @@ function hosts() {
     cosPane: vi.fn<UpHost["cosPane"]>(() => ({ pane: "p1", live: false })),
     agentInPane: vi.fn<UpHost["agentInPane"]>(() => null),
     prepare: vi.fn<UpHost["prepare"]>(() => null),
-    startAgent: vi.fn<UpHost["startAgent"]>(),
     focus: vi.fn<UpHost["focus"]>(),
     attach: vi.fn<UpHost["attach"]>(),
     line: vi.fn<UpHost["line"]>(),
   } satisfies UpHost;
   const daemon = {
+    // The daemon is the one writer of the binding: `up` never starts an agent itself.
+    cosStart: vi.fn<DaemonHost["cosStart"]>((pane) => ({ kind: "started" as const, pane, pid: 42 })),
+    cosAdopt: vi.fn<DaemonHost["cosAdopt"]>((pane) => ({ kind: "live" as const, pane, pid: 42 })),
     service: vi.fn(() => ({ unit: "unit", status: "status unit" })),
     ping: vi.fn<DaemonHost["ping"]>(() => ({ kind: "answers" })),
     unitInstalled: vi.fn(() => true),
@@ -62,7 +67,7 @@ it("starts the herdr session first, ignores stale identity on creation, focuses 
   expect(host.createWorkspace).toHaveBeenCalledWith("farm", "/scratch/farm");
   expect(host.recorded).not.toHaveBeenCalled();
   expect(host.cosPane).toHaveBeenCalledWith("w1", null);
-  expect(host.startAgent).toHaveBeenCalledWith("cos", "claude", "p1", launch.agentArgs(), true);
+  expect(daemon.cosStart).toHaveBeenCalledWith("p1", null);
   expect(host.focus).toHaveBeenCalledWith("p1");
   expect(host.focus.mock.invocationCallOrder[0]).toBeLessThan(host.attach.mock.invocationCallOrder[0]!);
 });
@@ -76,35 +81,34 @@ it("reuses a live agent and warns on focus failures without attaching from a pan
   expect(await up(host, daemon)).toBe("live");
   expect(daemon.startUnit).not.toHaveBeenCalled();
   expect(host.line).toHaveBeenCalledWith(expect.stringContaining("focusing it failed (no focus)"));
-  expect(host.startAgent).not.toHaveBeenCalled();
+  expect(daemon.cosStart).not.toHaveBeenCalled();
+  expect(daemon.cosAdopt).toHaveBeenCalledWith("p1");
   expect(host.attach).not.toHaveBeenCalled();
 });
 
-it.each([false, true])("does not repeat a failed resume if a live agent appeared (%s)", async (present) => {
-  const { host, daemon, launch } = hosts();
-  host.startAgent.mockRejectedValueOnce(new Error("resume failed"));
-  host.agentInPane.mockReturnValueOnce(null)
-    .mockReturnValueOnce(present ? { pane: "p1", status: "idle", name: null, session: "old" } : null);
-  expect(await up(host, daemon)).toBe(present ? "resumed" : "fresh");
-  expect(host.startAgent).toHaveBeenNthCalledWith(1, "cos", "claude", "p1",
-    [...launch.agentArgs(), "--resume", "old"], true);
-  if (!present) expect(host.startAgent).toHaveBeenNthCalledWith(2, "cos", "claude", "p1", launch.agentArgs(), true);
-  expect(host.startAgent).toHaveBeenCalledTimes(present ? 1 : 2);
+it("asks the daemon for the recorded session once and takes its answer", async () => {
+  const { host, daemon } = hosts();
+  daemon.cosStart.mockResolvedValueOnce({ kind: "resumed", pane: "p1", pid: 42 });
+  expect(await up(host, daemon)).toBe("resumed");
+  expect(daemon.cosStart).toHaveBeenCalledTimes(1);
+  expect(daemon.cosStart).toHaveBeenCalledWith("p1", "old");
+  expect(host.line).toHaveBeenCalledWith(expect.stringContaining("resumed the CoS session old in pane p1"));
 });
 
 it("resumes Pi but never guesses a generic resume flag or starts in an occupied pane", async () => {
   const { host, daemon, launch } = hosts();
   launch.harness = launch.herdr_kind = "pi";
+  daemon.cosStart.mockResolvedValueOnce({ kind: "resumed", pane: "p1", pid: 42 });
   expect(await up(host, daemon)).toBe("resumed");
-  expect(host.startAgent).toHaveBeenLastCalledWith("cos", "pi", "p1",
-    [...launch.agentArgs(), "--session", "old"], false);
+  expect(daemon.cosStart).toHaveBeenLastCalledWith("p1", "old");
   launch.harness = launch.herdr_kind = "generic";
   expect(await up(host, daemon)).toBe("fresh");
-  expect(host.startAgent).toHaveBeenLastCalledWith("cos", "generic", "p1", launch.agentArgs(), false);
-  host.startAgent.mockClear();
+  expect(daemon.cosStart).toHaveBeenLastCalledWith("p1", "old");
+  expect(host.line).toHaveBeenCalledWith(expect.stringContaining("has no resume flag"));
+  daemon.cosStart.mockClear();
   host.agentInPane.mockReturnValue({ pane: "p1", status: "idle", name: "other", session: null });
   expect(await up(host, daemon)).toBe("live");
-  expect(host.startAgent).not.toHaveBeenCalled();
+  expect(daemon.cosStart).not.toHaveBeenCalled();
 });
 
 it("preserves configuration and missing-pane failures with distinct exit codes", async () => {
@@ -163,21 +167,23 @@ it("selects a tagged or matching recorded CoS pane ahead of fallback tab order, 
   expect(agentInPaneJson(lists().agents, "p2")).toMatchObject({ name: null, status: "idle", session: "old" });
 });
 
-it("installs the harness hook before either start, and names what a failed start was missing", async () => {
+it("installs the harness hook before it asks the daemon to start, and names what a failed start was missing", async () => {
   const { host, daemon } = hosts();
   host.prepare.mockReturnValue("/scratch/farm/.qq/pi-gate.ts");
+  daemon.cosStart.mockResolvedValueOnce({ kind: "resumed", pane: "p1", pid: 42 });
   expect(await up(host, daemon)).toBe("resumed");
   expect(host.prepare).toHaveBeenCalledWith("claude");
-  expect(host.prepare.mock.invocationCallOrder[0]).toBeLessThan(host.startAgent.mock.invocationCallOrder[0]!);
+  expect(host.prepare.mock.invocationCallOrder[0]).toBeLessThan(daemon.cosStart.mock.invocationCallOrder[0]!);
 
   const quiet = hosts();
   quiet.host.prepare.mockReturnValue(null);
+  quiet.daemon.cosStart.mockResolvedValueOnce({ kind: "resumed", pane: "p1", pid: 42 });
   expect(await up(quiet.host, quiet.daemon)).toBe("resumed");
-  expect(quiet.host.startAgent).toHaveBeenCalledTimes(1);
+  expect(quiet.daemon.cosStart).toHaveBeenCalledTimes(1);
 
   const failed = hosts();
   failed.host.prepare.mockReturnValue("/scratch/farm/.qq/pi-gate.ts");
-  failed.host.startAgent.mockRejectedValue(new Error("timed out waiting for agent startup"));
+  failed.daemon.cosStart.mockRejectedValueOnce(new Error("timed out waiting for agent startup"));
   await expect(up(failed.host, failed.daemon)).rejects.toMatchObject({ code: 1,
     message: expect.stringContaining("timed out waiting for agent startup (claude loads its gate from /scratch/farm/.qq/pi-gate.ts)") });
 
@@ -187,7 +193,19 @@ it("installs the harness hook before either start, and names what a failed start
   });
   await expect(up(missing.host, missing.daemon)).rejects.toMatchObject({ code: 1,
     message: expect.stringContaining("herdr-gate.sh is missing") });
-  expect(missing.host.startAgent).not.toHaveBeenCalled();
+  expect(missing.daemon.cosStart).not.toHaveBeenCalled();
+});
+
+it("adopts a CoS that has been running unbound and says so in one line", async () => {
+  const { host, daemon } = hosts();
+  host.cosPane.mockReturnValue({ pane: "p1", live: true });
+  daemon.cosAdopt.mockResolvedValueOnce({ kind: "adopted", pane: "p1", pid: 42 });
+  expect(await up(host, daemon)).toBe("adopted");
+  expect(daemon.cosAdopt).toHaveBeenCalledWith("p1");
+  expect(daemon.cosStart).not.toHaveBeenCalled();
+  const said = host.line.mock.calls.map(([line]) => line as string).filter((line) => line.includes("read only"));
+  expect(said).toHaveLength(1);
+  expect(said[0]).toContain("adopted it");
 });
 
 it("keeps an unopenable database unreachable instead of a bare start failure", async () => {
@@ -195,7 +213,7 @@ it("keeps an unopenable database unreachable instead of a bare start failure", a
   host.prepare.mockImplementation(() => { throw new CliError(69, "/home/x/runs/qq.db: unable to open database file"); });
   await expect(up(host, daemon)).rejects.toMatchObject({ code: 69,
     message: "/home/x/runs/qq.db: unable to open database file" });
-  expect(host.startAgent).not.toHaveBeenCalled();
+  expect(daemon.cosStart).not.toHaveBeenCalled();
 
   const ws = new TestWorkspace("up-prepare-db");
   try {
@@ -242,24 +260,32 @@ it("writes the pi gate extension at the workspace root with the configured allow
   } finally { db.close(); ws.cleanup(); }
 });
 
-it("reports the pane's own words when an agent start fails", async () => {
+it("reports the pane's own words when the daemon's start fails", async () => {
   const ws = new TestWorkspace("up-start-fail");
   try {
-    const bin = join(ws.root, "fake-herdr");
-    writeFileSync(bin, `#!/bin/sh
-[ "$1" = --session ] && shift 2
-case "$1 $2" in
-  "agent list") printf '{"result":{"agents":[]}}' ;;
-  "agent start") echo 'timed out waiting for agent startup' >&2; exit 3 ;;
-  "pane read") printf 'Error: cannot find extension .qq/pi-gate.ts\\n' ;;
-  *) printf '{"result":{}}' ;;
-esac
-`, { mode: 0o700 });
-    const host = new CliUp(ws.runsDir());
-    host.bin = bin;
-    host.setRoot(ws.root);
-    await expect(host.startAgent("cos", "pi", "p1", ["-e", ".qq/pi-gate.ts"], false))
-      .rejects.toThrow("timed out waiting for agent startup: Error: cannot find extension .qq/pi-gate.ts");
+    const herdr = new FakeHerdr();
+    const pane = herdr.seedPane("main");
+    herdr.setPaneProcesses(pane, 500);
+    herdr.setPaneText(pane, "Error: cannot find extension .qq/pi-gate.ts");
+    herdr.setReply(Verb.Start, Reply.err("agent_not_ready"));
+    const db = openDb(ws.dbPath());
+    try {
+      for (const [key, value] of [
+        ["roles.cos.harness", "claude"],
+        ["roles.cos.model", "opus.4"],
+        ["roles.cos.effort", "high"],
+      ] as const) {
+        db.prepare("INSERT INTO setting (key, value_json) VALUES (?, ?)").run(key, JSON.stringify(value));
+      }
+      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
+      await expect(
+        startCos({ runsDir: ws.runsDir(), db, herdr, bindings, proc: herdr.procFacts(), farm: "main",
+          sleep: () => Promise.resolve() },
+          { verb: COS_START, caller: PRINCIPAL, caller_pane: null, args: { pane } } as never),
+      ).rejects.toMatchObject({ message: expect.stringContaining("Error: cannot find extension .qq/pi-gate.ts") });
+    } finally {
+      db.close();
+    }
   } finally { ws.cleanup(); }
 });
 

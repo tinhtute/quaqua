@@ -1,3 +1,4 @@
+import type { Child, ProcFacts } from "../../governance/identity/bind.js";
 import {
   NAME_CLASH,
   PANE_BUSY,
@@ -49,6 +50,10 @@ export class FakeHerdr implements HerdrClient {
   private readonly order: string[] = [];
   private readonly seededStatus = new Map<string, string>();
   private readonly moves: Array<[string, MoveTo]> = [];
+  private readonly tree = new Map<number, Child[]>();
+  private readonly ticks = new Map<number, number>();
+  private boot = "boot-fake";
+  private nextPid = 900;
 
   private checkFault(verb: Verb): Reply | null {
     if (this.failNext) {
@@ -134,6 +139,42 @@ export class FakeHerdr implements HerdrClient {
 
   setPanePids(pane: string, shellPid: number, fgPids: readonly number[] = []): void {
     this.pids.set(pane, { shellPid, fgPids: [...fgPids] });
+  }
+
+  /**
+   * The pane's process tree: its shell pid and the children of that shell. The
+   * harness a pane starts lands here as one more child, as it does on a real pane.
+   */
+  setPaneProcesses(pane: string, shellPid: number, children: readonly Child[] = []): void {
+    this.setPanePids(pane, shellPid, []);
+    this.tree.set(shellPid, [...children]);
+  }
+
+  /** Pins `/proc/<pid>/stat` field 22 for `pid`; unset pids answer `1000 + pid`. */
+  setStartTicks(pid: number, ticks: number): void {
+    this.ticks.set(pid, ticks);
+  }
+
+  /** The boot id every binding is checked against (`boot-fake` unless set). */
+  setBootId(id: string): void {
+    this.boot = id;
+  }
+
+  /** The kernel view of this fake: start ticks, boot id and the shell's children. */
+  procFacts(): ProcFacts {
+    const childPids = (): Set<number> => {
+      const pids = new Set<number>();
+      for (const children of this.tree.values()) for (const child of children) pids.add(child.pid);
+      return pids;
+    };
+    return {
+      supported: true,
+      // A pid is alive while it is a child of some shell here, or while a test
+      // pinned its ticks; a pid that left the tree is gone, as `/proc` would say.
+      startTicks: (pid) => this.ticks.get(pid) ?? (childPids().has(pid) ? 1000 + pid : null),
+      bootId: () => this.boot,
+      children: (pid) => [...(this.tree.get(pid) ?? [])],
+    };
   }
 
   /** The `agent_session` herdr reports for a pane (normally set when the agent starts). */
@@ -235,6 +276,14 @@ export class FakeHerdr implements HerdrClient {
       script: [],
     });
     if (!this.sessions.has(pane)) this.sessions.set(pane, `sess:${name}`);
+    // The harness is a direct child of the pane shell, as a real one is.
+    const shell = this.pids.get(pane)?.shellPid;
+    if (shell !== undefined) {
+      this.nextPid += 1;
+      const pid = this.nextPid;
+      this.tree.set(shell, [...(this.tree.get(shell) ?? []), { pid, exe: kind }]);
+      this.ticks.set(pid, 1000 + pid);
+    }
     if (blocked) {
       return Reply.err("agent_not_ready");
     }

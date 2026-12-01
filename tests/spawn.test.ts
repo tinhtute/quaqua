@@ -10,7 +10,7 @@ import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
 import { TestWorkspace } from "./testkit/index.js";
 import { checkReviewModel, runLead, runWorker, workerSpawnAs, workerSpawnWith, type Ctx } from "../src/orchestration/task/spawn_cmd.js";
 import { liveHarness, spawnWith, type SpawnSpec } from "../src/orchestration/task/spawn.js";
-import { HerdrPaneOps, recordIdentity } from "../src/governance/identity/index.js";
+import { CosBindings, registerProcFacts } from "../src/governance/identity/index.js";
 import { LOOKUP_HOME_GRACE_MS, sweepLookupHomes } from "../src/orchestration/task/lookup.js";
 
 const fixture = fs.readFileSync(new URL("./fixtures/team.toml", import.meta.url), "utf8");
@@ -206,10 +206,17 @@ describe("worker spawn caller", () => {
     process.env.QUAQUA_RUNS_DIR = ctx.runsDir;
     try {
       const cos = herdr.seedPane("cos");
-      herdr.setPanePids(cos, process.pid);
+      herdr.setPaneProcesses(cos, process.pid);
       await herdr.agentStart("cos", "ni", cos, 5_000);
-      // The CoS pane's own SessionStart hook records it: herdr tokens name nobody.
-      await recordIdentity(new HerdrPaneOps(herdr), cos, ctx.runsDir);
+      // The daemon bound the harness `up` started there: herdr names and tokens name nobody.
+      herdr.setStartTicks(process.pid, 4242);
+      // The resolver spawn_cmd builds reads the same kernel view as the fake herdr.
+      registerProcFacts(herdr.procFacts());
+      const bindings = new CosBindings(ctx.runsDir, herdr.procFacts());
+      bindings.set({
+        paneId: cos, pid: process.pid, startTicks: 4242, bootId: "boot-fake", harness: "ni",
+        agentSession: "", boundMs: 1, by: "cos.start",
+      });
       await expect(workerSpawnAs(env(), ctx.deps, herdr, process.pid, ctx.anchor, "example-lead", args("sude-one")))
         .rejects.toThrow("QQ_AGENT claims 'example-lead' but this pane runs 'cos'");
     expect(agent("sude-one")).toBeUndefined();
@@ -223,6 +230,7 @@ describe("worker spawn caller", () => {
     await workerSpawnAs(env(), ctx.deps, herdr, process.pid, lead.pane, "example-lead", args("sude-two"));
     expect(agent("sude-two")?.spawner_id).toBe(agent("example-lead")?.id);
     } finally {
+      registerProcFacts(null);
       if (prevRuns === undefined) delete process.env.QUAQUA_RUNS_DIR;
       else process.env.QUAQUA_RUNS_DIR = prevRuns;
     }
