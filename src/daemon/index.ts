@@ -144,6 +144,10 @@ export const PRINCIPAL_READ_VERBS: ReadonlySet<string> = new Set([
   "proposal.get",
   "setting.list",
   "setting.get",
+  // `quaqua up` runs outside every pane, so the gate names it the Principal: these
+  // two verbs refuse any caller that resolves to a pane, and up is that caller.
+  "cos.start",
+  "cos.adopt",
 ]);
 
 export interface DaemonOptions {
@@ -660,7 +664,7 @@ export class Daemon implements DaemonHost, VerbRegistry {
     conn: net.Socket,
   ): Promise<
     | { kind: "open" }
-    | { kind: "identified"; caller: string; pane: string | null }
+    | { kind: "identified"; caller: string; pane: string | null; pid: number }
     | { kind: "error"; err: RpcError }
   > {
     if (!this._peerResolver) {
@@ -673,7 +677,7 @@ export class Daemon implements DaemonHost, VerbRegistry {
       }
       const cred = this._peerCredProvider.getPeerCred(fd);
       const { caller, pane } = await this._peerResolver.resolvePane(cred);
-      return { kind: "identified", caller, pane };
+      return { kind: "identified", caller, pane, pid: cred.pid };
     } catch (err) {
       if (err instanceof RpcError) {
         return { kind: "error", err };
@@ -693,7 +697,7 @@ export class Daemon implements DaemonHost, VerbRegistry {
     req: RpcRequest,
     peer:
       | { kind: "open" }
-      | { kind: "identified"; caller: string; pane: string | null }
+      | { kind: "identified"; caller: string; pane: string | null; pid: number }
       | { kind: "error"; err: RpcError },
   ): Promise<RpcResponse> {
     // Strip any client-supplied caller_pane claim before the gate runs.
@@ -710,6 +714,8 @@ export class Daemon implements DaemonHost, VerbRegistry {
     if (peer.kind === "identified") {
       verifiedReq.caller = peer.caller;
       verifiedReq.caller_pane = peer.pane;
+      // The socket peer's pid, so the CoS verbs can read its ancestry from the kernel.
+      (verifiedReq as { caller_pid?: number }).caller_pid = peer.pid;
       verifiedReq.caller_principal = peer.caller === PRINCIPAL;
       if (peer.caller === PRINCIPAL && !PRINCIPAL_READ_VERBS.has(verifiedReq.verb)) {
         return errResponse(agentOnlyRefusal(verifiedReq.verb));

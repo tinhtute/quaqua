@@ -12,8 +12,8 @@
 # The fallback is deliberately cheap (no tokenizer): it scans the raw hook JSON
 # on stdin for `herdr … <guarded pair>` and for outward actions (`git … push`,
 # `gh` merges, and the U3 tripwires: alias push, `gh api` ref/contents writes,
-# auto-merge, `query=@file`, pane input, `grid_role=` tokens, `sqlite3` on
-# qq.db without -readonly, deleting main/master). That is a conservative superset — it
+# auto-merge, `query=@file`, pane input, any `pane report-metadata` write or
+# `agent rename`, `sqlite3` on qq.db without -readonly, deleting main/master). That is a conservative superset — it
 # also blocks argument text such as `echo "herdr pane split"` — which errs
 # toward blocking while the binary is unavailable. The binary is the precise
 # path (it tokenizes the command).
@@ -88,8 +88,8 @@ mcp__*)
 Write | Edit | MultiEdit | NotebookEdit)
   # Only the live instruction files; the content is never scanned. The binary
   # tells the live workspace copy from a template; the fallback cannot.
-  grep -Eq '"(file|notebook)_path"[[:space:]]*:[[:space:]]*"(([^"]*/)?(AGENTS|identity|USER)\.md|([^"]*/)?memory/rules\.md)"' <<<"$stdin" &&
-    hit='write to an instruction file'
+  grep -Eq '"(file|notebook)_path"[[:space:]]*:[[:space:]]*"(([^"]*/)?((AGENTS|identity|USER)\.md|memory/rules\.md|\.?cos\.(binding|identity)\.json(\.tmp)?))"' <<<"$stdin" &&
+    hit='write to an instruction file or the CoS binding'
   ;;
 *)
   grep -Eq "herdr.*$guarded" <<<"$stdin" && hit='pane/tab/workspace spawn+move+close'
@@ -99,7 +99,21 @@ Write | Edit | MultiEdit | NotebookEdit)
     { grep -Eiq "$gh_write" <<<"$stdin" || grep -Eq "$gh_field" <<<"$stdin"; }; then
     hit="${hit:+$hit and }outward action"
   fi
-  grep -Eq 'herdr.*report-metadata.*grid_role=' <<<"$stdin" && hit="${hit:+$hit and }grid_role token"
+  # Every pane metadata write and every agent rename asks, whatever the token
+  # spelling: `--token "$T=cos"` and `$'grid_\x72ole=cos'` dodge a text match.
+  grep -Eq 'herdr.*(report-metadata|report-agent|(agent|workspace)[[:space:]]+rename|agent[[:space:]]+prompt|agent[[:space:]]+send-keys|agent[[:space:]]+attach|agent[[:space:]]+(clear|release-agent)|session[[:space:]]+attach)' <<<"$stdin" &&
+    hit="${hit:+$hit and }pane metadata, pane input or agent rename"
+  # The CoS's own verbs, at the head of a shell word: `up` starts or adopts it,
+  # `call cos.*` drives it. Anchored so `quaqua upgrade` and quoted prose pass.
+  # A schedule, a wrapper or a shell that runs the text later: whitespace, a
+  # newline, a quote, `(`, `$( `, a backtick or one of these wrappers before the
+  # verb. `up([^a-zA-Z0-9_-]|$)` keeps `quaqua upgrade` and echoed prose out.
+  grep -Eq '(^|["'"'"'`(]|[;&|]|\\n|\$\(|[$][(]|(env|setsid|nohup|sudo|exec|command|stdbuf|timeout|bash|sh|zsh|dash|fish|ksh)([[:space:]]+-[a-zA-Z-]+)*[[:space:]]+["'"'"']*)[[:space:]]*(quaqua|call)[[:space:]]+(call[[:space:]]+)?(up([^a-zA-Z0-9_-]|$)|cos\.|["'"'"'\\]*\$)' <<<"$stdin" && hit="${hit:+$hit and }CoS start/adopt"
+  # Stopping the daemon by signal is the same act as stopping its unit.
+  grep -Eq '(^|["'"'"'`(]|[;&|]|\\n|\$\(|[$][(]|(env|setsid|nohup|sudo|exec|command|bash|sh|zsh)([[:space:]]+-[a-zA-Z-]+)*[[:space:]]+["'"'"']*)[^|;&]*(kill|pkill|killall)[^|;&]*(quaqua|dist/main\.js)[^|;&]*(daemon|main\.js)' <<<"$stdin" && hit="${hit:+$hit and }daemon kill"
+  # The daemon unit: stopping, restarting or killing it is anh iu's, not a worker's.
+  grep -Eq '(systemctl|launchctl).*(stop|restart|try-restart|reload-or-restart|kill|bootout|unload).*(quaqua-daemon|com\.quaqua\.daemon)|(systemctl|launchctl).*(quaqua-daemon|com\.quaqua\.daemon).*(stop|restart|kill|bootout|unload)' <<<"$stdin" &&
+    hit="${hit:+$hit and }daemon unit control"
   # `.open` and `ATTACH` reopen a database read-write, past -readonly.
   if grep -Eq 'sqlite3.*qq\.db' <<<"$stdin" &&
     { ! grep -Eq 'sqlite3.*--?readonly' <<<"$stdin" || grep -Eiq '\.open|\battach\b' <<<"$stdin"; }; then
@@ -107,8 +121,8 @@ Write | Edit | MultiEdit | NotebookEdit)
   fi
   # Any write to or naming of the daemon's qq.db: a removal/copy/edit tool or an
   # interpreter that names it, or a redirect onto it.
-  if grep -Eq '(rm|mv|cp|tee|sed|truncate|dd|install|unlink|shred|python[0-9.]*|node|ruby|perl|php)[[:space:]][^"|;&]*qq\.db|>[[:space:]]*[^[:space:]";&|]*qq\.db' <<<"$stdin"; then
-    hit="${hit:+$hit and }qq.db write"
+  if grep -Eq '(rm|mv|cp|tee|sed|truncate|dd|install|unlink|shred|python[0-9.]*|node|ruby|perl|php)[[:space:]][^"|;&]*(qq\.db|cos\.(binding|identity)\.json)|>[[:space:]]*[^[:space:]";&|]*(qq\.db|cos\.(binding|identity)\.json)' <<<"$stdin"; then
+    hit="${hit:+$hit and }daemon-file write"
   fi
   if grep -Eq "$live_redirect|$live_tools|$live_sed" <<<"$stdin"; then
     hit="${hit:+$hit and }instruction or memory file write"
@@ -117,6 +131,8 @@ Write | Edit | MultiEdit | NotebookEdit)
     hit="${hit:+$hit and }grant verb"
   fi
   grep -Eq "$trunk_del" <<<"$stdin" && hit="${hit:+$hit and }main/master delete"
+  # `herdr server stop` ends every pane of the farm, the CoS included.
+  grep -Eq 'herdr.*server[[:space:]]+stop' <<<"$stdin" && hit="${hit:+$hit and }herdr server stop"
   ;;
 esac
 

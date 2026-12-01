@@ -107,17 +107,17 @@ describe("rpc", () => {
 });
 
 describe("db", () => {
-  it("opens, applies all 11 SQL migrations, and detects TooNew", () => {
+  it("opens, applies all 12 SQL migrations, and detects TooNew", () => {
     const ws = new TestWorkspace("db-mig");
     try {
       const db = openDb(ws.dbPath());
       expect(readVersion(db)).toBe(latestVersion());
-      expect(latestVersion()).toBe(11);
+      expect(latestVersion()).toBe(12);
       db.close();
 
       // Re-open is idempotent
       const db2 = openDb(ws.dbPath());
-      expect(readVersion(db2)).toBe(11);
+      expect(readVersion(db2)).toBe(12);
       // Bump user_version beyond known
       db2.exec("PRAGMA user_version = 99");
       db2.close();

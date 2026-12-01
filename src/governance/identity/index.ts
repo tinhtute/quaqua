@@ -5,12 +5,13 @@ import type { DaemonHost, PeerResolver } from "../../core/contracts/index.js";
 import { openDb } from "../../core/db/index.js";
 import { DB_FILE } from "../../core/db/path.js";
 import { CliHerdr, type HerdrClient, type Reply } from "../../orchestration/herdr/index.js";
-import type { JsonValue } from "../../core/rpc/index.js";
-import { HerdrPeers } from "./peer.js";
+import type { JsonValue, RpcRequest } from "../../core/rpc/index.js";
+import type { FullDaemonCtx } from "../../daemon/types.js";
+import { HerdrPeers, loadCosIdentity, paneAgentSession } from "./peer.js";
+import { adoptCos, COS_ADOPT, COS_START, startCos } from "./verbs.js";
 
 export * from "./peer.js";
-
-export const COS_IDENTITY_FILE = "cos.identity.json";
+export * from "./verbs.js";
 /** The `--source` herdr records the tokens under. */
 export const TOKEN_SOURCE = "herdr-quaqua";
 /** Default CoS display-agent label when `ui.cos_label` is unset. */
@@ -122,17 +123,6 @@ function displayAgent(val: JsonValue): string | null {
   const pane = getPaneObj(val);
   const v = pane?.display_agent;
   return typeof v === "string" ? v : null;
-}
-
-function agentSession(val: JsonValue): string | null {
-  const pane = getPaneObj(val);
-  const s = pane?.agent_session;
-  if (typeof s === "string" && s.length > 0) return s;
-  if (s && typeof s === "object" && !Array.isArray(s)) {
-    const inner = (s as Record<string, unknown>).value;
-    if (typeof inner === "string" && inner.length > 0) return inner;
-  }
-  return null;
 }
 
 /**
@@ -252,73 +242,10 @@ export function cosLabelIn(runsDir: string): string {
   }
 }
 
-export interface CosIdentity {
-  agentSession: string;
-  paneId: string;
-}
-
-/** The CoS identity `runs/cos.identity.json` records. */
-export function loadCosIdentity(runsDir: string): CosIdentity | null {
-  try {
-    const raw = fs.readFileSync(path.join(runsDir, COS_IDENTITY_FILE), "utf8");
-    const v = JSON.parse(raw) as Record<string, unknown>;
-    const s = v.agent_session;
-    let session: string | null = null;
-    if (typeof s === "string") {
-      session = s.trim();
-    } else if (s && typeof s === "object" && !Array.isArray(s)) {
-      const inner = (s as Record<string, unknown>).value;
-      if (typeof inner === "string") session = inner.trim();
-    }
-    const pane = typeof v.pane_id === "string" ? v.pane_id.trim() : "";
-    if (!session || !pane) return null;
-    return { agentSession: session, paneId: pane };
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Writes `runs/cos.identity.json` as `{agent_session, pane_id}` (pretty, tmp + rename,
- * only when it differs). A pane with no agent session removes a record that names this
- * same pane and leaves a record for another pane alone.
- */
-export async function recordIdentity(
-  panes: PaneOps,
-  pane: string,
-  runsDir: string,
-): Promise<boolean> {
-  const session = agentSession(await panes.paneGet(pane));
-  const filePath = path.join(runsDir, COS_IDENTITY_FILE);
-  if (!session) {
-    const existing = loadCosIdentity(runsDir);
-    if (existing && existing.paneId === pane) {
-      try {
-        fs.unlinkSync(filePath);
-      } catch {
-        // ignore if already gone
-      }
-    }
-    return false;
-  }
-  const body = JSON.stringify({ agent_session: session, pane_id: pane }, null, 2);
-  try {
-    if (fs.readFileSync(filePath, "utf8") === body) {
-      return true;
-    }
-  } catch {
-    // file does not exist yet
-  }
-  fs.mkdirSync(runsDir, { recursive: true });
-  const tmp = path.join(runsDir, `.${COS_IDENTITY_FILE}.tmp`);
-  fs.writeFileSync(tmp, body, "utf8");
-  fs.renameSync(tmp, filePath);
-  return true;
-}
-
-/**
- * SessionStart twin of `heal`: re-tags the pane when `cwd` is an eligible CoS workspace
- * and records `cos.identity.json`. Returns `null` when not eligible.
+ * SessionStart twin of `heal`: re-tags the pane when `cwd` is an eligible CoS workspace.
+ * Returns `null` when not eligible. It writes no binding: a hook runs in a pane it can
+ * name itself, so its word can never be what makes a caller the CoS.
  */
 export async function sessionRetag(
   panes: PaneOps,
@@ -332,16 +259,12 @@ export async function sessionRetag(
   if (!isEligibleWorkspace(cwd, wsRoot)) return null;
   const runsDir = path.join(wsRoot, "runs");
   const label = labelOverride ?? cosLabelIn(runsDir);
-  const res = await retagCos(panes, trimmed, farmOf(wsRoot), label);
-  if (res.kind !== "skipped") {
-    await recordIdentity(panes, trimmed, runsDir);
-  }
-  return res;
+  return await retagCos(panes, trimmed, farmOf(wsRoot), label);
 }
 
 /**
- * Restores CoS pane tokens: the pane recorded in `cos.identity.json` is tagged when
- * it still hosts the recorded agent session and carries no other role.
+ * Restores CoS pane tokens: the pane the daemon bound as the CoS is tagged when it
+ * still hosts that binding's agent session and carries no other role.
  */
 export async function heal(
   panes: PaneOps,
@@ -356,7 +279,10 @@ export async function heal(
   }
   const farm = farmOf(parent);
   const got = await panes.paneGet(identity.paneId);
-  if (agentSession(got) !== identity.agentSession) {
+  // A harness that reports no session (Pi) has an empty one; the tokens are display
+  // only, so re-tagging it is safe. A recorded session that no longer matches is a
+  // pane id herdr handed on: leave it alone.
+  if (identity.agentSession !== "" && paneAgentSession(got as Record<string, unknown>) !== identity.agentSession) {
     return [];
   }
   const label = labelOverride ?? cosLabelIn(runsDir);
@@ -394,7 +320,18 @@ interface PeerCapableDaemon extends DaemonHost {
 export const INSTALL: Install = (registry: Registry, daemon?: DaemonHost): void => {
   const peerDaemon = daemon as PeerCapableDaemon | undefined;
   if (peerDaemon?.requirePeer && peerDaemon.herdr && peerDaemon.runsDir) {
-    peerDaemon.requirePeer(HerdrPeers.withCosBootstrap(peerDaemon.herdr(), peerDaemon.runsDir()));
+    const herdr = peerDaemon.herdr();
+    const runsDir = peerDaemon.runsDir();
+    // The binding lives on the open `cos` row: no file, no in-memory copy, so the
+    // resolver and the verbs read the same one row the daemon writes.
+    peerDaemon.requirePeer(new HerdrPeers(herdr, runsDir));
+    // The daemon hands its verbs a FullDaemonCtx; the contract only knows DaemonCtx.
+    const verb = (run: typeof startCos) => (ctx: unknown, req: RpcRequest) => {
+      const full = ctx as FullDaemonCtx;
+      return run({ runsDir: full.runsDir, db: full.db, herdr: full.herdr }, req);
+    };
+    peerDaemon.registerVerb(COS_START, verb(startCos));
+    peerDaemon.registerVerb(COS_ADOPT, verb(adoptCos));
   }
   registry.register({
     name: "identity",

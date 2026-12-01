@@ -430,12 +430,28 @@ wait_for C2 30 H workspace list
 H workspace create --cwd "$WS" --label e2e --no-focus >/dev/null
 ( cd "$WS" && exec "$QQ" daemon >"$T/daemon.log" 2>&1 ) & DAEMON_PID=$!   # exec: $! is the daemon itself, so cleanup kills it
 
-# Caller identity is the herdr pane the process runs in (a pane tagged grid_role=cos is the CoS; a process in
-# no pane, or in a pane with no agent, is refused). So every orchestration call runs inside a pane:
+# Caller identity is the daemon's binding of one harness process: a pane is the CoS only when the caller's
+# kernel ancestry contains the bound pid, whose start ticks and boot id the daemon checks. A pane token, an
+# agent name, a display label and a reported session name nobody. Every call runs inside a pane:
 #   as_pane PANE ENVPREFIX CMD...  -> runs CMD in PANE, sets AP_RC / AP_OUT (output file contents).
 COS_PANE=$(H pane list | first_pane)
 [ -n "$COS_PANE" ] || fail C2 "no pane in the e2e workspace"
 H pane report-metadata "$COS_PANE" --source e2e --token grid_role=cos >/dev/null
+# This harness stands in for `quaqua up`, the one writer of runs/cos.binding.json: it binds the pane's own
+# shell pid, and every as_pane call is a child of that shell, so each call's ancestry proves the CoS. The
+# ticks come from the kernel here, so a pid reused after a reboot would not pass.
+COS_SHELL=$(H pane process-info --pane "$COS_PANE" | sed -n 's/.*"shell_pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
+[ -n "$COS_SHELL" ] || fail C2 "pane $COS_PANE reports no shell pid"
+cos_stat=$(cat /proc/"$COS_SHELL"/stat)
+cos_rest=${cos_stat##*) }
+COS_TICKS=$(printf '%s' "$cos_rest" | cut -d' ' -f20)   # after comm: field 3 is $1, so field 22 is $20
+COS_BOOT=$(tr -d '[:space:]' </proc/sys/kernel/random/boot_id)
+[ -n "$COS_TICKS" ] && [ -n "$COS_BOOT" ] || fail C2 "cannot read start ticks of pid $COS_SHELL"
+mkdir -p "$WS/runs"
+printf '{"pane_id":"%s","pid":%s,"start_ticks":%s,"boot_id":"%s","harness":"e2e-shell","agent_session":"","bound_ms":%s,"by":"e2e"}\n' \
+  "$COS_PANE" "$COS_SHELL" "$COS_TICKS" "$COS_BOOT" "$(date +%s%3N)" >"$WS/runs/cos.binding.json"
+# The daemon writes the one open cos row with the binding; here the harness does, as the daemon would.
+sqlite3 "$DB" "INSERT INTO agent (name, role, started_ms, pane_id) SELECT 'cos','cos',$(date +%s%3N),'$COS_PANE' WHERE NOT EXISTS (SELECT 1 FROM agent WHERE role='cos' AND ended_ms IS NULL)"
 CALLN=0
 as_pane() {
   local pane=$1; shift

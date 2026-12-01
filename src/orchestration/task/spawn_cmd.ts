@@ -303,7 +303,7 @@ export async function runLead(ctx: Ctx, args: readonly string[]): Promise<LeadSp
   const readyEnv = process.env.QQ_LEAD_READY_MS ?? "";
   const ms = (/^\+?[0-9]+$/.test(readyEnv) && uint(Number(readyEnv))) || 300_000;
   if (!(await ctx.herdr.agentWait(name, ["idle", "done"], ms).catch(() => undefined))?.ok) {
-    fail(`lead '${name}' was spawned but not ready within ${ms} ms; send its brief yourself: \`herdr agent prompt ${name} "<brief>"\``);
+    fail(`lead '${name}' was spawned but not ready within ${ms} ms; send its brief yourself: \`quaqua worker prompt ${name} "<brief>"\``);
   }
   const prompt = async (text: string) => {
     const { landing } = await promptLanded(ctx.herdr, name, text);
@@ -313,14 +313,14 @@ export async function runLead(ctx: Ctx, args: readonly string[]): Promise<LeadSp
   await prompt(`You are the Lead of project ${slug} (repo ${repo}). Integrate on branch ${integBranch}. Plan the work, spawn peers with \`quaqua worker spawn\`, review and accept their reports, and report to the CoS with \`quaqua mail send --to cos\`.`);
   if (task !== undefined) await prompt(task);
   return { name, kind, pane, integBranch, kickoffSent: task !== undefined,
-    next: task === undefined ? `NEXT: herdr agent prompt ${name} "<kickoff>"` : undefined };
+    next: task === undefined ? `NEXT: quaqua worker prompt ${name} "<kickoff>"` : undefined };
 }
 
 async function liveWith<T>(env: CliEnv, deps: SpawnCommandDeps, herdr: HerdrClient, pid: number,
   anchor: string | null | undefined, claim: string | null | undefined, run: (ctx: Ctx) => Promise<T>): Promise<T> {
   const db = wrap(() => openDb(path.join(env.runsDir, DB_FILE)), "database: ");
   try {
-    const who = await new HerdrPeers(herdr).resolve({ pid, uid: ownUid() }).catch((err: unknown) =>
+    const who = await new HerdrPeers(herdr, env.runsDir).resolve({ pid, uid: ownUid() }).catch((err: unknown) =>
       fail(err instanceof RpcError ? err.toJSON().message : message(err)));
     if (claim != null && claim !== who) fail(`QQ_AGENT claims '${claim}' but this pane runs '${who}'`);
     return await run({ db, herdr, deps, runsDir: env.runsDir, caller: who === "cos" ? null : who, anchor, nowMs: Date.now() });

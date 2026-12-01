@@ -49,6 +49,7 @@ const MIGRATION_FILES: readonly [number, string][] = [
   [9, "0009_schedule_source.sql"],
   [10, "0010_schedule_jobs.sql"],
   [11, "0011_proposal_surface.sql"],
+  [12, "0012_cos_bind.sql"],
 ];
 
 let cachedLadder: readonly [number, string][] | null = null;

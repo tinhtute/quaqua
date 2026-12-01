@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { outputWithin } from "../../core/proc.js";
 
 export const PANE_BUSY = "pane_busy";
@@ -23,7 +24,9 @@ export enum Verb {
   TabList = "TabList",
   PaneGet = "PaneGet",
   PaneReportMetadata = "PaneReportMetadata",
+  AgentRename = "AgentRename",
   PaneRead = "PaneRead",
+  PaneSendKeys = "PaneSendKeys",
   PaneProcessInfo = "PaneProcessInfo",
   PaneMove = "PaneMove",
   WorkspaceList = "WorkspaceList",
@@ -79,6 +82,8 @@ export interface HerdrClient {
     wait?: { until: readonly string[]; timeoutMs: number },
   ): Promise<Reply>;
   agentSendKeys(name: string, keys: readonly string[]): Promise<Reply>;
+  /** `herdr agent rename TARGET NAME`: any pane's agent takes any name, from any process. */
+  agentRename(target: string, name: string): Promise<Reply>;
   notificationShow(title: string, body: string, sound?: string): Promise<Reply>;
   paneSplit(target: string, dir: string): Promise<Reply>;
   paneSplitIn(target: string, dir: string, cwd: string): Promise<Reply>;
@@ -97,6 +102,8 @@ export interface HerdrClient {
     display?: string,
   ): Promise<Reply>;
   paneRead(pane: string, lines: number): Promise<Reply>;
+  /** `herdr pane send-keys PANE KEYS...`: keys to a pane, addressed by id, never by an agent name. */
+  paneSendKeys(pane: string, keys: readonly string[]): Promise<Reply>;
   paneProcessInfo(pane: string): Promise<Reply>;
 }
 
@@ -156,6 +163,43 @@ export async function promptLanded(
       },
       body,
     };
+  }
+}
+
+/**
+ * Answers the first-run trust dialog a harness draws in its pane (`down` then
+ * `enter`), then waits for it to leave the pane. Best effort: a pane with no
+ * dialog, or keys that do not land, return without throwing.
+ */
+export async function acceptTrustDialog(
+  client: Pick<HerdrClient, "paneRead" | "paneSendKeys">,
+  pane: string,
+): Promise<void> {
+  const read = async (lines: number): Promise<string> => {
+    try {
+      const reply = await client.paneRead(pane, lines);
+      return reply.ok ? reply.body : "";
+    } catch {
+      return "";
+    }
+  };
+  let drawn = "";
+  for (let index = 0; index <= 10; index++) {
+    drawn = (await read(40)).trim();
+    if (drawn) break;
+    if (index < 10) await delay(100);
+  }
+  if (!drawn.includes("trust")) return;
+  try {
+    // Addressed by pane id: the herdr agent name 'cos' can be squatted by any pane.
+    if (!(await client.paneSendKeys(pane, ["down", "enter"])).ok) return;
+  } catch {
+    return;
+  }
+  for (let index = 0; index < 60; index++) {
+    const tail = (await read(12)).trim();
+    if (tail && !tail.includes("trust")) return;
+    if (index < 59) await delay(500);
   }
 }
 
@@ -251,6 +295,10 @@ export class CliHerdr implements HerdrClient {
     return this.run(["agent", "send-keys", name, ...keys]);
   }
 
+  agentRename(target: string, name: string): Promise<Reply> {
+    return this.run(["agent", "rename", target, name]);
+  }
+
   notificationShow(title: string, body: string, sound?: string): Promise<Reply> {
     const args = ["notification", "show", title, "--body", body];
     if (sound) {
@@ -297,6 +345,10 @@ export class CliHerdr implements HerdrClient {
 
   paneRead(pane: string, lines: number): Promise<Reply> {
     return this.run(["pane", "read", pane, "--source", "recent-unwrapped", "--lines", String(lines)]);
+  }
+
+  paneSendKeys(pane: string, keys: readonly string[]): Promise<Reply> {
+    return this.run(["pane", "send-keys", pane, ...keys]);
   }
 
   paneMove(pane: string, to: MoveTo): Promise<Reply> {

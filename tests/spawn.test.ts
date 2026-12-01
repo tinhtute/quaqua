@@ -6,10 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { refusals, refuse } from "../src/governance/authority/policy.js";
 import { seed } from "../src/governance/config/index.js";
 import { openDb } from "../src/core/db/index.js";
+import { DB_FILE } from "../src/core/db/path.js";
 import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
 import { TestWorkspace } from "./testkit/index.js";
 import { checkReviewModel, runLead, runWorker, workerSpawnAs, workerSpawnWith, type Ctx } from "../src/orchestration/task/spawn_cmd.js";
 import { liveHarness, spawnWith, type SpawnSpec } from "../src/orchestration/task/spawn.js";
+import { registerProcFacts } from "../src/governance/identity/index.js";
 import { LOOKUP_HOME_GRACE_MS, sweepLookupHomes } from "../src/orchestration/task/lookup.js";
 
 const fixture = fs.readFileSync(new URL("./fixtures/team.toml", import.meta.url), "utf8");
@@ -200,10 +202,30 @@ describe("worker spawn caller", () => {
   });
 
   it("records the pane's owner and rejects a conflicting QQ_AGENT claim", async () => {
-    const cos = herdr.seedPane("cos", undefined, [["grid_role", "cos"]]);
-    herdr.setPanePids(cos, process.pid);
-    await expect(workerSpawnAs(env(), ctx.deps, herdr, process.pid, ctx.anchor, "example-lead", args("sude-one")))
-      .rejects.toThrow("QQ_AGENT claims 'example-lead' but this pane runs 'cos'");
+    // The peer resolver reads the same runs directory the CLI env names, as main.ts sets it.
+    const prevRuns = process.env.QUAQUA_RUNS_DIR;
+    process.env.QUAQUA_RUNS_DIR = ctx.runsDir;
+    try {
+      const cos = herdr.seedPane("cos");
+      // This test process is the harness: its parent started it, as a pane shell does.
+      herdr.setPaneProcesses(cos, process.ppid, [{ pid: process.pid, exe: "ni" }]);
+      await herdr.agentStart("cos", "ni", cos, 5_000);
+      // The daemon bound the harness `up` started there: the binding is on the cos
+      // row, and the resolver reads it from the same kernel view.
+      herdr.setStartTicks(process.pid, 4242);
+      herdr.setProc(process.pid, { cwd: ws.root });
+      registerProcFacts(herdr.procFacts());
+      const db = openDb(path.join(ctx.runsDir, DB_FILE));
+      try {
+        db.prepare(
+          "INSERT INTO agent (name, role, started_ms, pane_id, harness, pid, start_ticks, boot_id, session) " +
+            "VALUES ('cos','cos',?,?,?,?,?,?,?)",
+        ).run(Date.now(), cos, "ni", process.pid, 4242, "boot-fake", "");
+      } finally {
+        db.close();
+      }
+      await expect(workerSpawnAs(env(), ctx.deps, herdr, process.pid, ctx.anchor, "example-lead", args("sude-one")))
+        .rejects.toThrow("QQ_AGENT claims 'example-lead' but this pane runs 'cos'");
     expect(agent("sude-one")).toBeUndefined();
     await workerSpawnWith(env(), ctx.deps, herdr, process.pid, ctx.anchor, args("sude-one"));
     expect(agent("sude-one")?.spawner_id).toBeNull();
@@ -214,6 +236,11 @@ describe("worker spawn caller", () => {
       .rejects.toThrow("QQ_AGENT claims 'other' but this pane runs 'example-lead'");
     await workerSpawnAs(env(), ctx.deps, herdr, process.pid, lead.pane, "example-lead", args("sude-two"));
     expect(agent("sude-two")?.spawner_id).toBe(agent("example-lead")?.id);
+    } finally {
+      registerProcFacts(null);
+      if (prevRuns === undefined) delete process.env.QUAQUA_RUNS_DIR;
+      else process.env.QUAQUA_RUNS_DIR = prevRuns;
+    }
   });
 });
 
@@ -233,7 +260,7 @@ describe("lead spawn", () => {
     await expect(runLead(ctx, ["missing"])).rejects.toThrow("unknown project");
     project();
     await expect(runLead(ctx, ["example"])).resolves.toMatchObject({
-      kickoffSent: false, next: 'NEXT: herdr agent prompt example-lead "<kickoff>"',
+      kickoffSent: false, next: 'NEXT: quaqua worker prompt example-lead "<kickoff>"',
     });
   });
   it("prompts nothing until ready", async () => {

@@ -7,7 +7,7 @@ import { ensureAnswers, ServiceHost, type DaemonHost } from "./daemon.js";
 import { CliUp, type UpHost, type CosPane } from "./herdr.js";
 
 export * from "./herdr.js";
-export type Cos = "live" | "resumed" | "fresh";
+export type Cos = "live" | "resumed" | "fresh" | "adopted";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -35,11 +35,12 @@ export async function up(host: UpHost, daemon: DaemonHost): Promise<Cos> {
   } else {
     host.line(`quaqua up: the workspace '${label}' is there (${workspace.id})`);
   }
+  // The binding's agent session is a resume hint only; it never names the CoS.
   const recorded = created ? null : await host.recorded();
   let cosPane: CosPane;
   try { cosPane = await host.cosPane(workspace.id, recorded); }
   catch (error) { throw new CliError(EXIT_UNREACHABLE, `workspace '${workspace.id}': ${message(error)}`); }
-  const cos = await ensureCos(host, launch, cosPane, recorded?.agentSession ?? null);
+  const cos = await ensureCos(host, daemon, launch, cosPane, recorded?.agentSession || null);
   try { await host.focus(cosPane.pane); } catch (error) {
     host.line(`quaqua up: the CoS is up in pane ${cosPane.pane} but focusing it failed (${message(error)})`);
   }
@@ -49,13 +50,31 @@ export async function up(host: UpHost, daemon: DaemonHost): Promise<Cos> {
   return cos;
 }
 
-async function ensureCos(host: UpHost, launch: CosLaunch, { pane, live }: CosPane, recorded: string | null): Promise<Cos> {
-  if (live || await host.agentInPane(pane)) {
-    host.line(`quaqua up: the CoS is running in pane ${pane} (${launch.harness})`);
+/**
+ * The daemon owns the CoS: `up` asks it to adopt a harness already running in the
+ * chosen pane, or to start one, and never starts an agent itself. A pane the daemon
+ * has not bound reads only — the harness in it is the Principal until this call.
+ */
+async function ensureCos(
+  host: UpHost,
+  daemon: DaemonHost,
+  launch: CosLaunch,
+  { pane }: CosPane,
+  resume: string | null,
+): Promise<Cos> {
+  // The daemon's kernel scan decides first: one harness already running in the
+  // workspace root is adopted, whoever launched it (a herdr restart, a hand
+  // relaunch, a reboot). The caller names no pane, so nothing here picks the CoS.
+  const adopted = await daemon.cosAdopt();
+  if (adopted.kind === "adopted") {
+    host.line(`quaqua up: adopted the CoS already running in pane ${adopted.pane}`);
+    return "adopted";
+  }
+  if (adopted.kind === "live") {
+    host.line(`quaqua up: the CoS is running in pane ${adopted.pane} (${launch.harness})`);
     return "live";
   }
   const driver = Registry.native().get(launch.harness);
-  const dialog = driver?.trustsFolderDialog() ?? false;
   // A resume boots the same argv as a fresh start, so the hook a harness names
   // in it has to be on disk before either attempt.
   let hook: string | null;
@@ -67,33 +86,24 @@ async function ensureCos(host: UpHost, launch: CosLaunch, { pane, live }: CosPan
     throw new CliError(1, `quaqua up: the CoS (${launch.harness}) cannot start in pane ${pane}: ${message(error)}`);
   }
   const hookNote = hook === null ? "" : ` (${launch.harness} loads its gate from ${hook})`;
-  if (recorded !== null) {
-    const resume = driver?.resumeArgs(recorded);
-    if (resume) {
-      try {
-        await host.startAgent(COS_ROLE, launch.herdr_kind, pane, [...launch.agentArgs(), ...resume], dialog);
-        host.line(`quaqua up: resumed the CoS session ${recorded} in pane ${pane}`);
-        return "resumed";
-      } catch (error) {
-        if (await host.agentInPane(pane)) {
-          host.line(`quaqua up: the CoS is coming up in pane ${pane} despite '${message(error)}'; not starting a second one`);
-          return "resumed";
-        }
-        host.line(`quaqua up: could not resume the CoS session ${recorded} (${message(error)}); starting a fresh one`);
-      }
-    } else {
-      host.line(`quaqua up: ${launch.harness} has no resume flag; dropping the recorded session ${recorded} and starting fresh`);
-    }
-  } else {
+  if (resume !== null && driver?.resumeArgs(resume) == null) {
+    host.line(`quaqua up: ${launch.harness} has no resume flag; dropping the recorded session ${resume} and starting fresh`);
+  } else if (resume === null) {
     host.line("quaqua up: no recorded session; starting a fresh CoS");
   }
-  if (await host.agentInPane(pane)) {
-    host.line(`quaqua up: pane ${pane} is already running an agent; not starting a second CoS there`);
+  let started;
+  try {
+    started = await daemon.cosStart(pane, resume);
+  } catch (error) {
+    throw new CliError(1, `the CoS (${launch.harness}) did not start in pane ${pane}: ${message(error)}${hookNote}`);
+  }
+  if (started.kind === "live") {
+    host.line(`quaqua up: the CoS is running in pane ${started.pane}`);
     return "live";
   }
-  try { await host.startAgent(COS_ROLE, launch.herdr_kind, pane, launch.agentArgs(), dialog); }
-  catch (error) {
-    throw new CliError(1, `herdr agent start ${COS_ROLE} --kind ${launch.herdr_kind} --pane ${pane} failed: ${message(error)}${hookNote}`);
+  if (started.kind === "resumed") {
+    host.line(`quaqua up: resumed the CoS session ${resume} in pane ${pane}`);
+    return "resumed";
   }
   host.line(`quaqua up: started a fresh CoS in pane ${pane} (${launch.harness}, ${launch.model} ${launch.effort})`);
   return "fresh";

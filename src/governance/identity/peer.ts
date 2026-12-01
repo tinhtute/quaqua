@@ -13,9 +13,16 @@ import {
   type PeerResolver,
 } from "../../core/contracts/index.js";
 import { openDb } from "../../core/db/index.js";
-import { DB_FILE } from "../../core/db/path.js";
+import { DB_FILE, defaultRunsDir } from "../../core/db/path.js";
+import type { DatabaseSync } from "../../core/db/sqlite.js";
 import type { HerdrClient, Reply } from "../../orchestration/herdr/index.js";
 import { RpcError } from "../../core/rpc/index.js";
+import { procFacts, rowBinding, verifyReload, type CosBinding, type ProcFacts } from "./bind.js";
+
+export {
+  linuxProc, procFacts, registerProcFacts, isHarness, whichExecutable, verifyReload,
+  type Child, type CosBinding, type ProcFacts,
+} from "./bind.js";
 
 export {
   AGENT_ONLY,
@@ -29,6 +36,43 @@ export {
 
 /** Longest ancestry walked from the peer pid. */
 const MAX_DEPTH = 64;
+
+/** The pane a `pane get` reply describes. */
+export interface CosIdentity {
+  agentSession: string;
+  paneId: string;
+}
+
+/**
+ * The CoS the daemon bound, as `up` reads it: the pane, and the agent session as a
+ * resume hint only (a harness that reports none leaves it empty). Nothing takes
+ * this for proof; the kernel check in `resolvePane` is what names the CoS.
+ */
+export function loadCosIdentity(runsDir: string): CosIdentity | null {
+  let db;
+  try {
+    db = openDb(path.join(runsDir, DB_FILE));
+    const binding = rowBinding(db);
+    return binding === null ? null : { agentSession: binding.session, paneId: binding.paneId };
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
+
+/** A pane's live `agent_session`, as `pane get` reports it, from a parsed reply. */
+export function paneAgentSession(obj: Record<string, unknown>): string | null {
+  const result = obj.result as Record<string, unknown> | undefined;
+  const pane = result?.pane as Record<string, unknown> | undefined;
+  const s = pane?.agent_session;
+  if (typeof s === "string" && s.length > 0) return s;
+  if (s && typeof s === "object" && !Array.isArray(s)) {
+    const inner = (s as Record<string, unknown>).value;
+    if (typeof inner === "string" && inner.length > 0) return inner;
+  }
+  return null;
+}
 
 function verbHome(verb: string): string {
   if (verb === "stop" || verb.startsWith("config")) {
@@ -266,57 +310,76 @@ function parseReplyJson(reply: Reply, what: string): Record<string, unknown> {
   }
 }
 
+/** Every open `agent` row for `pane`, newest first. */
+export function agentRowsOn(db: DatabaseSync, pane: string): Array<{ name: string; role: string }> {
+  return db
+    .prepare("SELECT name, role FROM agent WHERE pane_id = ? AND ended_ms IS NULL ORDER BY id DESC")
+    .all(pane) as Array<{ name: string; role: string }>;
+}
+
+/** The open, non-CoS agent the engine placed in `pane`, or `null`. */
+export function openAgentOn(db: DatabaseSync, pane: string): { name: string; role: string } | null {
+  return agentRowsOn(db, pane).find((row) => row.role !== "cos") ?? null;
+}
+
 /**
- * Resolves a peer through herdr: pane process info for the pid, then the
- * agent hosted by that pane.
+ * Resolves a peer through herdr: pane process info for the pid, then the process
+ * the daemon bound as the CoS, then the agent the engine's own `agent` row
+ * places in the pane. Resolving writes nothing.
  */
 export class HerdrPeers implements PeerResolver {
   private readonly herdr: HerdrClient;
   private readonly cosRuns: string | null;
   private readonly getParent: (pid: number) => number | null;
   private readonly expectedUid: number;
+  private readonly proc: ProcFacts;
 
   constructor(
     herdr: HerdrClient,
-    cosRuns: string | null = null,
+    cosRuns: string | null = defaultRunsDir(),
     getParent: (pid: number) => number | null = parentPid,
     expectedUid: number = ownUid(),
+    proc: ProcFacts = procFacts(),
   ) {
     this.herdr = herdr;
     this.cosRuns = cosRuns;
     this.getParent = getParent;
     this.expectedUid = expectedUid;
+    this.proc = proc;
   }
 
-  /**
-   * As `new HerdrPeers(herdr)`, and a call that maps to a cos-tagged pane makes
-   * sure the database holds one active `cos` agent row.
-   */
-  static withCosBootstrap(
-    herdr: HerdrClient,
-    runsDir: string,
-    getParent: (pid: number) => number | null = parentPid,
-    expectedUid: number = ownUid(),
-  ): HerdrPeers {
-    return new HerdrPeers(herdr, runsDir, getParent, expectedUid);
-  }
-
-  private ensureCos(pane: string): void {
-    if (!this.cosRuns) return;
-    let db;
+  /** The workspace root the binding must run in: the parent of `runsDir`. */
+  private root(): string {
+    const dir = this.cosRuns === null ? "" : path.dirname(this.cosRuns);
     try {
-      db = openDb(path.join(this.cosRuns, DB_FILE));
-      const now = Date.now();
-      db.prepare(
-        "INSERT INTO agent (name, role, started_ms, pane_id) " +
-          "SELECT 'cos', 'cos', ?, ? " +
-          "WHERE NOT EXISTS (SELECT 1 FROM agent WHERE name = 'cos' AND role = 'cos' AND ended_ms IS NULL)",
-      ).run(now, pane);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw refuse(`cos bootstrap: ${msg}`);
+      return fs.realpathSync(dir);
+    } catch {
+      return dir;
+    }
+  }
+
+  /** The open `cos` row's binding, read fresh from the engine's database. */
+  private runsBinding(): CosBinding | null {
+    if (this.cosRuns === null) return null;
+    const db = this.openRuns();
+    try {
+      return rowBinding(db);
+    } catch {
+      return null;
     } finally {
-      db?.close();
+      db.close();
+    }
+  }
+
+  /** The engine's database: the `agent` rows that name a Lead or a worker. */
+  private openRuns(): DatabaseSync {
+    if (!this.cosRuns) {
+      throw refuse("no runs directory, so the engine's agent rows cannot be read");
+    }
+    try {
+      return openDb(path.join(this.cosRuns, DB_FILE));
+    } catch (err) {
+      throw refuse(`agent rows: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -326,10 +389,11 @@ export class HerdrPeers implements PeerResolver {
    */
   async resolve(cred: PeerCred): Promise<string> {
     const { caller, pane } = await this.resolvePane(cred);
-    if (pane !== null) {
+    if (pane !== null && caller !== PRINCIPAL) {
       return caller;
     }
-    throw refuse(`pid ${cred.pid} reaches no herdr agent: run it from an agent's pane`);
+    const where = pane === null ? "no herdr pane" : `pane ${pane}, which the engine did not place an agent in`;
+    throw refuse(`pid ${cred.pid} reaches ${where}: run it from an agent's pane`);
   }
 
   async resolvePane(cred: PeerCred): Promise<{ caller: string; pane: string | null }> {
@@ -339,7 +403,9 @@ export class HerdrPeers implements PeerResolver {
         `caller uid ${cred.uid} does not match daemon uid ${this.expectedUid}`,
       );
     }
-    const chain = ancestry(cred.pid, this.getParent);
+    // The ancestry comes from the kernel view in force, so the daemon and a test
+    // read the same facts through the same production seam.
+    const chain = ancestry(cred.pid, (p) => this.proc.parent(p) ?? this.getParent(p));
 
     let paneListReply: Reply;
     try {
@@ -355,7 +421,7 @@ export class HerdrPeers implements PeerResolver {
       throw refuse("herdr pane list has no panes");
     }
 
-    const owned: Array<{ id: string; cos: boolean; pids: number[] }> = [];
+    const owned: Array<{ id: string; pids: number[]; shell: number | null }> = [];
     for (const raw of panes) {
       if (!raw || typeof raw !== "object") continue;
       const p = raw as Record<string, unknown>;
@@ -373,9 +439,10 @@ export class HerdrPeers implements PeerResolver {
 
       const infoResult = infoObj.result as Record<string, unknown> | undefined;
       const procInfo = infoResult?.process_info as Record<string, unknown> | undefined;
+      const shell = typeof procInfo?.shell_pid === "number" ? procInfo.shell_pid : null;
       const pids: number[] = [];
-      if (typeof procInfo?.shell_pid === "number") {
-        pids.push(procInfo.shell_pid);
+      if (shell !== null) {
+        pids.push(shell);
       }
       if (Array.isArray(procInfo?.foreground_processes)) {
         for (const fg of procInfo.foreground_processes) {
@@ -385,17 +452,47 @@ export class HerdrPeers implements PeerResolver {
         }
       }
 
-      const tokens = p.tokens as Record<string, unknown> | undefined;
-      const cos = tokens?.grid_role === "cos";
-      owned.push({ id, cos, pids });
+      owned.push({ id, pids, shell });
     }
 
-    // Nearest ancestor that a pane runs decides.
-    let matched: { id: string; cos: boolean } | null = null;
+    // The CoS is the caller whose kernel ancestry contains the bound harness pid,
+    // in the pane whose shell started it. Kernel facts, not names: herdr's agent
+    // name, its `display_agent`, a pane token and a reported session are display
+    // only (`herdr agent rename`, `herdr pane report-metadata` and
+    // `pane report-agent-session` take any value on any pane from any process).
+    const binding = this.runsBinding();
+    const reload = binding === null || !this.proc.supported
+      ? { live: false, paneId: null }
+      : verifyReload(binding, (shell) => owned.find((o) => o.shell === shell)?.id ?? null, this.root(), this.proc);
+    if (binding !== null && reload.live && reload.paneId !== null) {
+      // The kernel proof: the bound pid is in this caller's ancestry. The pane is
+      // derived from that pid's parent, so a chain holding the pid holds its shell.
+      if (chain.includes(binding.pid)) {
+        // A pane the engine placed another agent in stays that agent: a binding
+        // that names a worker's pane cannot promote the worker to the CoS.
+        const db = this.openRuns();
+        let holder: { name: string; role: string } | null = null;
+        try {
+          holder = openAgentOn(db, reload.paneId);
+        } finally {
+          db.close();
+        }
+        if (holder === null) return { caller: "cos", pane: reload.paneId };
+        if (holder.name === "cos") {
+          throw refuse(
+            `pane ${reload.paneId} holds an open '${holder.role}' agent named 'cos'; only the CoS may carry that name`,
+          );
+        }
+      }
+    }
+
+    // Nearest ancestor that a pane runs decides; which named agent that pane is
+    // comes from the engine's own rows below.
+    let matched: { id: string } | null = null;
     for (const a of chain) {
       const found = owned.find((o) => o.pids.includes(a));
       if (found) {
-        matched = { id: found.id, cos: found.cos };
+        matched = { id: found.id };
         break;
       }
     }
@@ -404,28 +501,32 @@ export class HerdrPeers implements PeerResolver {
       return { caller: PRINCIPAL, pane: null };
     }
 
-    if (matched.cos) {
-      this.ensureCos(matched.id);
-      return { caller: "cos", pane: matched.id };
-    }
-
-    let agentsReply: Reply;
+    // Everything below reads state the engine wrote: the `agent` row the daemon
+    // inserts when it places an agent in a pane.
+    const db = this.openRuns();
     try {
-      agentsReply = await this.herdr.agentList();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      throw refuse(`herdr agent list: ${msg}`);
-    }
-    const agentsObj = parseReplyJson(agentsReply, "agent list");
-    const agentsResult = agentsObj.result as Record<string, unknown> | undefined;
-    const agents = Array.isArray(agentsResult?.agents) ? agentsResult.agents : [];
-    for (const raw of agents) {
-      if (!raw || typeof raw !== "object") continue;
-      const a = raw as Record<string, unknown>;
-      if (a.pane_id === matched.id && typeof a.name === "string") {
-        return { caller: a.name, pane: matched.id };
+      const rows = db
+        .prepare("SELECT name, role FROM agent WHERE pane_id = ? AND ended_ms IS NULL ORDER BY id DESC")
+        .all(matched.id) as Array<{ name: string; role: string }>;
+      // A pane the engine placed a worker, a Lead or a supervisor in is that
+      // agent, whatever the pane now calls itself; a closed row names nobody.
+      const placed = rows.find((row) => row.role !== "cos");
+      if (!placed) {
+        // A pane the engine placed nobody in: the caller is the Principal, and
+        // the pane is reported so the verbs can tell "in a pane" from "loose".
+        return { caller: PRINCIPAL, pane: matched.id };
       }
+      if (placed.name === "cos") {
+        throw refuse(
+          `pane ${matched.id} holds an open '${placed.role}' agent named 'cos'; only the CoS may carry that name`,
+        );
+      }
+      return { caller: placed.name, pane: matched.id };
+    } catch (err) {
+      if (err instanceof RpcError) throw err;
+      throw refuse(`agent rows: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      db.close();
     }
-    return { caller: PRINCIPAL, pane: null };
   }
 }

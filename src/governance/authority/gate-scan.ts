@@ -10,8 +10,12 @@ const MERGE = "blocked: merge only through the quaqua daemon (the daemon is the 
 const BRANCH = "blocked: deleting main or master is anh iu's call, never a worker's";
 const BYPASS = "approval list: a push or merge door by another name";
 const REWRITE = "approval list: history rewrite on shared refs";
-const INPUT = "approval list: pane input or a grid_role token";
+const INPUT = "approval list: pane input, a pane metadata write or an agent rename";
 const DB = "approval list: runs/qq.db belongs to the daemon";
+const RECORD = "approval list: the CoS binding belongs to the daemon";
+const COS = "approval list: only the CoS starts, adopts or addresses the CoS";
+const UNIT = "approval list: the daemon unit is anh iu's to stop, restart or kill";
+const SERVER_STOP = "blocked: 'herdr server stop' takes every pane of the farm down; ask the CoS, who asks anh iu";
 const GRANT = "approval list: a grant, tier or lane write needs anh iu's consent";
 export const MERGE_ASK = "approval list: gh pr merge";
 
@@ -51,6 +55,8 @@ const grants = /grant\.(?:full|tier|lane)/i;
 const grantWord = /^grant\.(?:full|tier|lane)$/i;
 const trunk = (w: string) => /^(?:refs\/heads\/)?(?:main|master)$/.test(w);
 const pushWord = (w: string) => /(?:^|[^A-Za-z0-9_-])push(?:$|[^A-Za-z0-9_-])/.test(w);
+/** The daemon's own files: the CoS binding (and the old record) are never a caller's to write. */
+const recordFile = (w: string) => /^\.?cos\.(?:binding|identity)\.json(?:\.tmp)?$/.test(w);
 
 export function expandHome(path: string): string {
   return path.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, (text) => process.env.HOME || text);
@@ -109,15 +115,51 @@ function gh(args: readonly string[]): Scan {
 
 function herdr(args: readonly string[]): Scan {
   if (args[0] === "--help" || args[0] === "-h") return empty();
-  const meta = args.findIndex((w, i) => w === "pane" && args[i + 1] === "report-metadata");
-  if (meta >= 0 && args.slice(meta + 2).some((w) => w.includes("grid_role="))) return act(Action.PaneInput, INPUT);
-  const input = (a: string, b?: string) => a === "pane" && /^(send-keys|send-text|run)$/.test(b ?? "");
+  const helps = args.slice(1).some((w) => w === "--help" || w === "-h");
+  // A pane token is display only, so this asks about every metadata write rather
+  // than reading the token text: `--token "$T=cos"` and `$'grid_\x72ole=cos'`
+  // spell the same write without the words the text rules used to match. The
+  // same holds for the session and agent reports (`report-agent`,
+  // `report-agent-session`) that let a pane claim someone else's identity.
+  if (args.some((w, i) => w === "pane" && /^report-/.test(args[i + 1] ?? ""))) {
+    return helps ? empty() : act(Action.PaneInput, INPUT);
+  }
+  if (args.some((w, i) => (w === "agent" || w === "workspace") && args[i + 1] === "rename")) {
+    return helps ? empty() : act(Action.PaneInput, INPUT);
+  }
+  // Driving another agent's pane: a prompt, keys, an attach, a clear or a
+  // release-agent is the CoS's to allow, whoever asks.
+  if (args.some((w, i) => (w === "agent" || w === "session" || w === "pane") &&
+    /^(prompt|send-keys|send-text|attach|clear|release-agent|run)$/.test(args[i + 1] ?? ""))) {
+    return helps ? empty() : act(Action.PaneInput, INPUT);
+  }
+  // `herdr server stop` takes every pane of the farm down with it: never a caller's.
+  if (args.some((w, i) => w === "server" && args[i + 1] === "stop")) return helps ? empty() : blocked(SERVER_STOP);
   const guarded = (a: string, b?: string) =>
     /^(pane (split|move|close)|(?:tab|workspace) (create|close)|agent start)$/.test(a + " " + b);
-  const pos = args.findIndex((w, i) => guarded(w, args[i + 1]) || input(w, args[i + 1]));
+  const pos = args.findIndex((w, i) => guarded(w, args[i + 1]));
   if (pos < 0 || !args.slice(0, pos).every((w, i) => w.startsWith("-") || args[i - 1]?.startsWith("-"))
     || ["--help", "-h"].includes(args[pos + 2] ?? "")) return empty();
-  return input(args[pos]!, args[pos + 1]) ? act(Action.PaneInput, INPUT) : blocked(PANE);
+  return blocked(PANE);
+}
+
+/** `kill`, `pkill` and `killall` aimed at this daemon: a caller never stops it. */
+function signal(base: string, args: readonly string[]): Scan {
+  const words = args.filter((w) => !w.startsWith("-"));
+  if (!words.some((w) => /quaqua/.test(w)) || !words.some((w) => /daemon|main\.js|dist\//.test(w))) return empty();
+  return base === "killall" ? blocked(SERVER_STOP) : act(Action.DbWrite, UNIT);
+}
+
+/** `systemctl --user stop quaqua-daemon.service` and its launchd twins. */
+function serviceManager(base: string, args: readonly string[]): Scan {
+  const unit = base === "systemctl" ? /(?:^|[/:])quaqua-daemon(?:\.service)?$/ : /com\.quaqua\.daemon/;
+  const verb = base === "systemctl"
+    ? /^(?:stop|restart|try-restart|reload-or-restart|kill|reload)$/
+    : /^(?:stop|kickstart|bootout|kill|unload)$/;
+  const words = args.filter((w) => !w.startsWith("-"));
+  if (!words.some((w) => unit.test(w))) return empty();
+  if (words.some((w) => verb.test(w))) return act(Action.DbWrite, UNIT);
+  return empty();
 }
 
 function gitConfigUnsafe(cfg: string, fromEnv: boolean): boolean {
@@ -338,9 +380,21 @@ function checkWords(words: readonly string[], depth: number, deep: boolean, flat
     if (call >= 0) {
       const tail = words.slice(call + 1), verb = tail.find((w) => !w.startsWith("-"));
       if (!verb || !/^[A-Za-z0-9._-]+$/.test(verb) || tail.some((w) => grantWord.test(w))) add(f, act(Action.GrantWrite, GRANT));
+      // The CoS's own verbs: starting or adopting it, and addressing it. A verb
+      // word built by a variable (`Q=up; quaqua $Q`) is the same ask.
+      else if (verb === "up" || /^cos\./.test(verb) || /^\$/.test(verb)) add(f, act(Action.DbWrite, COS));
+    } else if (base === "quaqua") {
+      const first = args.find((w) => !w.startsWith("-")) ?? "";
+      // A verb word built by a variable (`Q=up; quaqua "$Q"`) is the same ask.
+      if (first === "up" || /^["']*\$/.test(first)) add(f, act(Action.DbWrite, COS));
     }
   }
+  if (base === "systemctl" || base === "launchctl") return serviceManager(base, args);
+  if (base === "kill" || base === "pkill" || base === "killall" || base === "pgrep") {
+    return base === "pgrep" ? empty() : signal(base, args);
+  }
   const reads = readOnlyCommand(base, args);
+  if (!reads && args.some((w) => recordFile(basename(w)) || (interpreter(base) && /cos\.(binding|identity)\.json/.test(w)))) add(f, act(Action.DbWrite, RECORD));
   if (!reads && args.some((w) => basename(w) === "qq.db" || (interpreter(base) && w.includes("qq.db")))) add(f, act(Action.DbWrite, DB));
   if (base === "quaqua" || base === "call") return f;
   if (!reads && deep) {
@@ -361,11 +415,37 @@ function checkWords(words: readonly string[], depth: number, deep: boolean, flat
   return f;
 }
 
+/** A quaqua CoS verb anywhere in a text: `up`, `call cos.*` or a `$`-built verb. */
+const cosText = /(?:^|[^\w-])(?:quaqua|call)\s+(?:call\s+)?(?:up(?:[^a-zA-Z0-9_-]|$)|cos\.|["']*\$)/;
+/** The shells that run text handed to them, and the schedulers that run it later. */
+const shellsRunText = /^(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|fish|ash)$/;
+const schedulers = /^(?:\S*\/)?(?:crontab|at|batch)$/;
+
 export function scanCommand(command: string, depth = 0, deep = true): Scan {
   if (depth > 32) return blocked(PANE);
   const f = empty();
+  // A literal signal aimed at this daemon, even through `$(pgrep …)`: a caller
+  // never stops the daemon, and no tokenization should be able to hide it.
+  if (/(?:^|[^\w-])(?:kill|pkill|killall)[^;\n&|]*\bquaqua\b[^;\n&|]*\bdaemon\b/.test(command)
+      || /(?:^|[^\w-])(?:kill|pkill|killall)[^;\n&|]*dist\/main\.js[^;\n&|]*\bdaemon\b/.test(command)) {
+    add(f, act(Action.DbWrite, UNIT));
+  }
   const { commands, redirects, indeterminate } = scanShell(command);
   if (indeterminate) return blocked(PANE);
+  // A schedule, or a shell reading a pipe, runs text that no command word of its
+  // own holds: the CoS verb is in the feeding segment. Only those readers are
+  // read for it, so a commit message or a brief that merely mentions `quaqua up`
+  // (with or without the word "at") is left alone.
+  for (const [k, seg] of commands.entries()) {
+    const i = commandIndex(seg);
+    const base = i < 0 ? "" : basename(seg[i]!);
+    const args = seg.slice(i + 1);
+    const runsOwnCommand = args.some((w, j) => (w === "-c" || w === "-lc") && args[j + 1] !== undefined);
+    const reader = (schedulers.test(base) || (shellsRunText.test(base) && k > 0 && !runsOwnCommand));
+    if (!reader) continue;
+    const fed = `${commands[k - 1]?.join(" ") ?? ""} ${args.join(" ")}`;
+    if (cosText.test(fed)) add(f, act(Action.DbWrite, COS));
+  }
   let cd: Target;
   for (const seg of commands) {
     const i = commandIndex(seg), base = i < 0 ? "" : basename(seg[i]!);
@@ -387,6 +467,7 @@ export function scanCommand(command: string, depth = 0, deep = true): Scan {
         && command.split(/[^A-Za-z0-9_-]+/).includes("git") && pushWord(command)) add(f, blocked(PUSH));
   }
   for (const path of redirects) {
+    if (recordFile(basename(path))) add(f, act(Action.DbWrite, RECORD));
     if (basename(path) === "qq.db") add(f, act(Action.DbWrite, DB));
     f.paths.push({ path, loose: false });
   }

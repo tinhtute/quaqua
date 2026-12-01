@@ -1,4 +1,9 @@
 import {
+  whichExecutable,
+  type Child,
+  type ProcFacts,
+} from "../../governance/identity/bind.js";
+import {
   NAME_CLASH,
   PANE_BUSY,
   Reply,
@@ -8,6 +13,10 @@ import {
 } from "./index.js";
 
 export type Lose = "until_enter" | "always";
+
+function resolveOnPath(name: string): string | null {
+  return name.length === 0 ? null : whichExecutable(name);
+}
 
 interface FakeAgent {
   kind: string;
@@ -38,6 +47,8 @@ export class FakeHerdr implements HerdrClient {
   private readonly splits: Array<[string, string]> = [];
   private readonly splitCwds: Array<[string, string]> = [];
   private readonly pids = new Map<string, { shellPid: number; fgPids: number[] }>();
+  private readonly sessions = new Map<string, string>();
+  private readonly renamed: Array<[string, string]> = [];
   private readonly lose = new Map<string, Lose>();
   private readonly awaitingEnter = new Set<string>();
   private readonly textScript = new Map<string, string[]>();
@@ -47,6 +58,16 @@ export class FakeHerdr implements HerdrClient {
   private readonly order: string[] = [];
   private readonly seededStatus = new Map<string, string>();
   private readonly moves: Array<[string, MoveTo]> = [];
+  private readonly tree = new Map<number, Child[]>();
+  private readonly comms = new Map<number, string>();
+  private readonly parents = new Map<number, number>();
+  private readonly exes = new Map<number, string>();
+  private readonly cwds = new Map<number, string>();
+  private shellCwd = "/";
+  private readonly ticks = new Map<number, number>();
+  private boot = "boot-fake";
+  private nextPid = 900;
+  private readonly paneKeys: Array<[string, readonly string[]]> = [];
 
   private checkFault(verb: Verb): Reply | null {
     if (this.failNext) {
@@ -134,6 +155,122 @@ export class FakeHerdr implements HerdrClient {
     this.pids.set(pane, { shellPid, fgPids: [...fgPids] });
   }
 
+  /**
+   * The pane's process tree: its shell pid and the children of that shell. The
+   * harness a pane starts lands here as one more child, as it does on a real pane.
+   */
+  setPaneProcesses(pane: string, shellPid: number, children: readonly Child[] = []): void {
+    this.setPanePids(pane, shellPid, []);
+    this.tree.set(shellPid, [...children]);
+    this.ticks.set(shellPid, this.bornAt() - 1000);
+    this.cwds.set(shellPid, this.shellCwd);
+    for (const child of children) {
+      this.parents.set(child.pid, shellPid);
+      this.ticks.set(child.pid, this.bornAt() - 1);
+      this.cwds.set(child.pid, this.shellCwd);
+    }
+  }
+
+  /** The working directory every pane shell (and the harness it forks) starts in. */
+  setWorkspaceRoot(root: string): void {
+    this.shellCwd = root;
+  }
+
+  /** The tick "now" answers: every process this fake forks is born just after it. */
+  private nowTick = 5000;
+  private bornAt(): number {
+    return this.nowTick;
+  }
+
+  /** Adds one more child to a pane shell, as a second launch would. */
+  forkChild(pane: string, exe: string): number {
+    const shell = this.pids.get(pane)?.shellPid;
+    if (shell === undefined) throw new Error(`pane ${pane} has no shell`);
+    this.nextPid += 1;
+    const pid = this.nextPid;
+    this.tree.set(shell, [...(this.tree.get(shell) ?? []), { pid, exe }]);
+    this.parents.set(pid, shell);
+    this.ticks.set(pid, this.bornAt());
+    this.cwds.set(pid, this.cwds.get(shell) ?? this.shellCwd);
+    return pid;
+  }
+
+  /** Every pane id with its tab label, so a test can name a pane after the fact. */
+  paneLabels(): Array<[string, string]> {
+    return this.order.filter((id) => this.panes.has(id)).map((id) => [id, this.tabs.get(this.panes.get(id)!) ?? ""]);
+  }
+
+  /** Says who forked `pid`, so a caller's ancestry can be walked. */
+  link(parent: number, child: number): void {
+    this.parents.set(child, parent);
+  }
+
+  /** Pins `/proc/<pid>/cwd`, `/proc/<pid>/exe` and `/proc/<pid>/comm` for `pid`. */
+  setProc(pid: number, facts: { cwd?: string; exe?: string; comm?: string; ticks?: number }): void {
+    if (facts.cwd !== undefined) this.cwds.set(pid, facts.cwd);
+    if (facts.exe !== undefined) this.exes.set(pid, facts.exe);
+    if (facts.comm !== undefined) this.comms.set(pid, facts.comm);
+    if (facts.ticks !== undefined) this.ticks.set(pid, facts.ticks);
+  }
+
+  /** Moves the fake clock forward, so a later fork is born after it. */
+  advanceTicks(by = 100): void {
+    this.nowTick += by;
+  }
+
+  /** Pins `/proc/<pid>/stat` field 22 for `pid`; unset pids answer the fake clock. */
+  setStartTicks(pid: number, ticks: number): void {
+    this.ticks.set(pid, ticks);
+  }
+
+  /** The boot id every binding is checked against (`boot-fake` unless set). */
+  setBootId(id: string): void {
+    this.boot = id;
+  }
+
+  /** The kernel view of this fake: start ticks, boot id and the shell's children. */
+  procFacts(): ProcFacts {
+    const childPids = (): Set<number> => {
+      const pids = new Set<number>();
+      for (const children of this.tree.values()) for (const child of children) pids.add(child.pid);
+      return pids;
+    };
+    return {
+      supported: true,
+      // A pid is alive while it is a child of some shell here, or while a test
+      // pinned its ticks; a pid that left the tree is gone, as `/proc` would say.
+      startTicks: (pid) => this.ticks.get(pid) ?? (childPids().has(pid) ? this.bornAt() + 1 : null),
+      parent: (pid) => this.parents.get(pid) ?? null,
+      bootId: () => this.boot,
+      children: (pid) => [...(this.tree.get(pid) ?? [])],
+      comm: (pid) => {
+        // A pinned comm wins: a test that renames a process models the kernel.
+        if (this.comms.has(pid)) return this.comms.get(pid) ?? null;
+        for (const children of this.tree.values()) {
+          const child = children.find((c) => c.pid === pid);
+          if (child) return child.exe;
+        }
+        return null;
+      },
+      // Unpinned, a child runs the file its name resolves to on PATH, as /proc says.
+      exe: (pid) => {
+        if (this.exes.has(pid)) return this.exes.get(pid) ?? null;
+        for (const children of this.tree.values()) {
+          const child = children.find((c) => c.pid === pid);
+          if (child) return resolveOnPath(child.exe);
+        }
+        return null;
+      },
+      cwd: (pid) => this.cwds.get(pid) ?? null,
+      nowTicks: () => this.bornAt(),
+    };
+  }
+
+  /** The `agent_session` herdr reports for a pane (normally set when the agent starts). */
+  setPaneSession(pane: string, session: string): void {
+    this.sessions.set(pane, session);
+  }
+
   setStatus(name: string, status: string): void {
     const a = this.agents.get(name);
     if (a) a.status = status;
@@ -170,6 +307,11 @@ export class FakeHerdr implements HerdrClient {
     this.text.set(pane, content);
   }
 
+  /** Successive pane reads, so a test can model a dialog that is answered. */
+  setPaneTextScript(pane: string, content: readonly string[]): void {
+    this.textScript.set(pane, [...content]);
+  }
+
   setBlockNextStart(block: boolean): void {
     this.blockNextStart = block;
   }
@@ -184,6 +326,10 @@ export class FakeHerdr implements HerdrClient {
 
   notifications(): Array<[string, string, string | null]> {
     return [...this.recordedNotifications];
+  }
+
+  keysToPanes(): Array<[string, readonly string[]]> {
+    return [...this.paneKeys];
   }
 
   getSplits(): Array<[string, string]> {
@@ -227,6 +373,18 @@ export class FakeHerdr implements HerdrClient {
       startArgs: [...agentArgs],
       script: [],
     });
+    if (!this.sessions.has(pane)) this.sessions.set(pane, `sess:${name}`);
+    // The harness is a direct child of the pane shell, as a real one is.
+    const shell = this.pids.get(pane)?.shellPid;
+    if (shell !== undefined) {
+      // A real launch always forks a new pid, so a test can tell the new one apart.
+      this.nextPid += 1;
+      const pid = this.nextPid;
+      this.tree.set(shell, [...(this.tree.get(shell) ?? []), { pid, exe: kind }]);
+      this.parents.set(pid, shell);
+      this.ticks.set(pid, this.bornAt());
+      this.cwds.set(pid, this.cwds.get(shell) ?? this.shellCwd);
+    }
     if (blocked) {
       return Reply.err("agent_not_ready");
     }
@@ -320,6 +478,20 @@ export class FakeHerdr implements HerdrClient {
     return Reply.ok(JSON.stringify({ result: { ok: true } }));
   }
 
+  /** As herdr does it: any pane's agent takes any name, from any process, no refusal. */
+  async agentRename(target: string, name: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.AgentRename);
+    if (canned) return canned;
+    const a = this.agents.get(target);
+    if (!a) return Reply.err("not_found");
+    this.agents.delete(target);
+    this.agents.set(name, a);
+    this.renamed.push([target, name]);
+    return Reply.ok(
+      JSON.stringify({ result: { name, kind: a.kind, pane_id: a.pane, status: a.status } }),
+    );
+  }
+
   async notificationShow(title: string, body: string, sound?: string): Promise<Reply> {
     const canned = this.checkFault(Verb.NotificationShow);
     if (canned) return canned;
@@ -364,6 +536,7 @@ export class FakeHerdr implements HerdrClient {
     this.foreign.delete(pane);
     this.meta.delete(pane);
     this.pids.delete(pane);
+    this.sessions.delete(pane);
     for (const [name, a] of this.agents.entries()) {
       if (a.pane === pane) this.agents.delete(name);
     }
@@ -388,6 +561,7 @@ export class FakeHerdr implements HerdrClient {
           workspace_label: this.wsLabel(wsId),
           tokens: m?.tokens ?? {},
           display_agent: m?.display ?? null,
+          agent_session: this.sessions.get(paneId) ?? null,
           status: this.seededStatus.get(paneId) ?? "idle",
         };
       });
@@ -409,8 +583,9 @@ export class FakeHerdr implements HerdrClient {
     const canned = this.checkFault(Verb.TabClose);
     if (canned) return canned;
     if (!this.tabs.has(tab)) return Reply.err("not_found");
-    for (const [p, t] of [...this.panes.entries()]) {
-      if (t === tab) this.panes.delete(p);
+    for (const [p, t] of [...this.panes.entries()]) if (t === tab) {
+      this.panes.delete(p);
+      this.sessions.delete(p);
     }
     this.tabs.delete(tab);
     this.tabWs.delete(tab);
@@ -438,11 +613,10 @@ export class FakeHerdr implements HerdrClient {
     return Reply.ok(
       JSON.stringify({
         result: {
-          pane_id: pane,
-          tab_id: tabId,
-          workspace_id: wsId,
-          tokens: m?.tokens ?? {},
-          display_agent: m?.display ?? null,
+          pane: {
+            pane_id: pane, tab_id: tabId, workspace_id: wsId, tokens: m?.tokens ?? {},
+            display_agent: m?.display ?? null, agent_session: this.sessions.get(pane) ?? null,
+          },
         },
       }),
     );
@@ -502,6 +676,14 @@ export class FakeHerdr implements HerdrClient {
     return Reply.ok(JSON.stringify({ result: { ok: true } }));
   }
 
+  async paneSendKeys(pane: string, keys: readonly string[]): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneSendKeys);
+    if (canned) return canned;
+    if (!this.panes.has(pane)) return Reply.err("not_found");
+    this.paneKeys.push([pane, [...keys]]);
+    return Reply.ok(JSON.stringify({ result: { ok: true } }));
+  }
+
   async paneRead(pane: string, _lines: number): Promise<Reply> {
     const canned = this.checkFault(Verb.PaneRead);
     if (canned) return canned;
@@ -524,7 +706,9 @@ export class FakeHerdr implements HerdrClient {
         result: {
           process_info: {
             shell_pid: info.shellPid,
-            foreground_processes: info.fgPids.map((pid) => ({ pid })),
+            // An idle pane has its shell in the foreground; a busy one has another group.
+            foreground_process_group_id: info.fgPids[0] ?? info.shellPid,
+            foreground_processes: info.fgPids.map((pid) => ({ pid, name: "" })),
           },
         },
       }),
