@@ -6,11 +6,9 @@ import { openDb } from "../../core/db/index.js";
 import { DB_FILE } from "../../core/db/path.js";
 import { CliHerdr, type HerdrClient, type Reply } from "../../orchestration/herdr/index.js";
 import type { JsonValue } from "../../core/rpc/index.js";
-import { HerdrPeers } from "./peer.js";
+import { COS_IDENTITY_FILE, HerdrPeers, loadCosIdentity } from "./peer.js";
 
 export * from "./peer.js";
-
-export const COS_IDENTITY_FILE = "cos.identity.json";
 /** The `--source` herdr records the tokens under. */
 export const TOKEN_SOURCE = "herdr-quaqua";
 /** Default CoS display-agent label when `ui.cos_label` is unset. */
@@ -252,36 +250,32 @@ export function cosLabelIn(runsDir: string): string {
   }
 }
 
-export interface CosIdentity {
-  agentSession: string;
-  paneId: string;
-}
-
-/** The CoS identity `runs/cos.identity.json` records. */
-export function loadCosIdentity(runsDir: string): CosIdentity | null {
+/** The open, non-CoS agent the engine placed in `pane`, or `null`. */
+function openAgentOn(runsDir: string, pane: string): string | null {
+  const dbPath = path.join(runsDir, DB_FILE);
+  if (!fs.existsSync(dbPath)) return null;
+  let db;
   try {
-    const raw = fs.readFileSync(path.join(runsDir, COS_IDENTITY_FILE), "utf8");
-    const v = JSON.parse(raw) as Record<string, unknown>;
-    const s = v.agent_session;
-    let session: string | null = null;
-    if (typeof s === "string") {
-      session = s.trim();
-    } else if (s && typeof s === "object" && !Array.isArray(s)) {
-      const inner = (s as Record<string, unknown>).value;
-      if (typeof inner === "string") session = inner.trim();
-    }
-    const pane = typeof v.pane_id === "string" ? v.pane_id.trim() : "";
-    if (!session || !pane) return null;
-    return { agentSession: session, paneId: pane };
-  } catch {
-    return null;
+    db = openDb(dbPath);
+    const row = db
+      .prepare(
+        "SELECT name FROM agent WHERE pane_id = ? AND ended_ms IS NULL AND role <> 'cos' ORDER BY id DESC LIMIT 1",
+      )
+      .get(pane) as { name: string } | undefined;
+    return typeof row?.name === "string" ? row.name : null;
+  } catch (err) {
+    throw new Error(`agent rows: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    db?.close();
   }
 }
 
 /**
  * Writes `runs/cos.identity.json` as `{agent_session, pane_id}` (pretty, tmp + rename,
  * only when it differs). A pane with no agent session removes a record that names this
- * same pane and leaves a record for another pane alone.
+ * same pane and leaves a record for another pane alone. A pane the engine placed
+ * another agent in is refused: the record is what names the CoS, so only the CoS pane
+ * may write it.
  */
 export async function recordIdentity(
   panes: PaneOps,
@@ -300,6 +294,12 @@ export async function recordIdentity(
       }
     }
     return false;
+  }
+  const holder = openAgentOn(runsDir, pane);
+  if (holder !== null) {
+    throw new Error(
+      `pane ${pane} holds the open agent '${holder}'; only the CoS pane may be recorded as the CoS`,
+    );
   }
   const body = JSON.stringify({ agent_session: session, pane_id: pane }, null, 2);
   try {

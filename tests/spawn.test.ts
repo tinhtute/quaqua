@@ -10,6 +10,7 @@ import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
 import { TestWorkspace } from "./testkit/index.js";
 import { checkReviewModel, runLead, runWorker, workerSpawnAs, workerSpawnWith, type Ctx } from "../src/orchestration/task/spawn_cmd.js";
 import { liveHarness, spawnWith, type SpawnSpec } from "../src/orchestration/task/spawn.js";
+import { HerdrPaneOps, recordIdentity } from "../src/governance/identity/index.js";
 import { LOOKUP_HOME_GRACE_MS, sweepLookupHomes } from "../src/orchestration/task/lookup.js";
 
 const fixture = fs.readFileSync(new URL("./fixtures/team.toml", import.meta.url), "utf8");
@@ -200,10 +201,17 @@ describe("worker spawn caller", () => {
   });
 
   it("records the pane's owner and rejects a conflicting QQ_AGENT claim", async () => {
-    const cos = herdr.seedPane("cos", undefined, [["grid_role", "cos"]]);
-    herdr.setPanePids(cos, process.pid);
-    await expect(workerSpawnAs(env(), ctx.deps, herdr, process.pid, ctx.anchor, "example-lead", args("sude-one")))
-      .rejects.toThrow("QQ_AGENT claims 'example-lead' but this pane runs 'cos'");
+    // The peer resolver reads the same runs directory the CLI env names, as main.ts sets it.
+    const prevRuns = process.env.QUAQUA_RUNS_DIR;
+    process.env.QUAQUA_RUNS_DIR = ctx.runsDir;
+    try {
+      const cos = herdr.seedPane("cos");
+      herdr.setPanePids(cos, process.pid);
+      await herdr.agentStart("cos", "ni", cos, 5_000);
+      // The CoS pane's own SessionStart hook records it: herdr tokens name nobody.
+      await recordIdentity(new HerdrPaneOps(herdr), cos, ctx.runsDir);
+      await expect(workerSpawnAs(env(), ctx.deps, herdr, process.pid, ctx.anchor, "example-lead", args("sude-one")))
+        .rejects.toThrow("QQ_AGENT claims 'example-lead' but this pane runs 'cos'");
     expect(agent("sude-one")).toBeUndefined();
     await workerSpawnWith(env(), ctx.deps, herdr, process.pid, ctx.anchor, args("sude-one"));
     expect(agent("sude-one")?.spawner_id).toBeNull();
@@ -214,6 +222,10 @@ describe("worker spawn caller", () => {
       .rejects.toThrow("QQ_AGENT claims 'other' but this pane runs 'example-lead'");
     await workerSpawnAs(env(), ctx.deps, herdr, process.pid, lead.pane, "example-lead", args("sude-two"));
     expect(agent("sude-two")?.spawner_id).toBe(agent("example-lead")?.id);
+    } finally {
+      if (prevRuns === undefined) delete process.env.QUAQUA_RUNS_DIR;
+      else process.env.QUAQUA_RUNS_DIR = prevRuns;
+    }
   });
 });
 

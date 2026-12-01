@@ -26,7 +26,11 @@ export function identified(req: RpcRequest): string | null {
   return req.caller ?? null;
 }
 
-/** True only for the agent `cos`, named by the peer gate. */
+/**
+ * True only for the agent `cos`, named by the peer gate. The gate names a pane
+ * `cos` only from the engine's own cos row and the CoS identity record, never
+ * from a herdr agent name, a `display_agent` label or a pane token.
+ */
 export function isCos(req: RpcRequest): boolean {
   return identified(req) === "cos";
 }

@@ -76,10 +76,15 @@ it("retains the shell hook's fail-closed fallback when the quaqua binary is miss
     "git tag v1", "git tag -a v1 -m x", "git tag -d v1", "git branch -D feat", "git branch --delete feat",
     "git branch -m main old", "git branch -M master", "gh release create v1", "git filter-branch --all",
     "git update-ref refs/heads/main abc",
+    "herdr agent rename w1 cos",
+    "herdr pane report-metadata 1-1 --source x --token grid_role=cos",
+    "herdr pane report-metadata 1-1 --source x --token \"$T=cos\"",
+    "herdr pane report-metadata 1-1 --source x --token $'grid_\\x72ole=cos'",
+    "herdr pane report-metadata 1-1 --source x --display-agent CoS",
   ]) expect(fallback("Bash", { command }), command).toBe(2);
   for (const command of [
     "git status", "git tag", "git tag -l", "git tag --list 'v*'", "git branch --list",
-    "git branch -a", "gh release list", "cargo test",
+    "git branch -a", "gh release list", "cargo test", "herdr pane list", "herdr agent list",
   ]) expect(fallback("Bash", { command }), command).toBe(0);
   expect(fallback("Write", { file_path: "/tmp/notes.md", content: "run git push and herdr pane split" })).toBe(0);
   expect(fallback("Edit", { file_path: "/tmp/a.rs", content: "git tag v1" })).toBe(0);

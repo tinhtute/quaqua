@@ -10,7 +10,7 @@ const MERGE = "blocked: merge only through the quaqua daemon (the daemon is the 
 const BRANCH = "blocked: deleting main or master is anh iu's call, never a worker's";
 const BYPASS = "approval list: a push or merge door by another name";
 const REWRITE = "approval list: history rewrite on shared refs";
-const INPUT = "approval list: pane input or a grid_role token";
+const INPUT = "approval list: pane input, a pane metadata write or an agent rename";
 const DB = "approval list: runs/qq.db belongs to the daemon";
 const GRANT = "approval list: a grant, tier or lane write needs anh iu's consent";
 export const MERGE_ASK = "approval list: gh pr merge";
@@ -109,8 +109,14 @@ function gh(args: readonly string[]): Scan {
 
 function herdr(args: readonly string[]): Scan {
   if (args[0] === "--help" || args[0] === "-h") return empty();
+  // A pane token is display only, so this asks about every metadata write rather
+  // than reading the token text: `--token "$T=cos"` and `$'grid_\x72ole=cos'`
+  // spell the same write without the words the text rules used to match.
   const meta = args.findIndex((w, i) => w === "pane" && args[i + 1] === "report-metadata");
-  if (meta >= 0 && args.slice(meta + 2).some((w) => w.includes("grid_role="))) return act(Action.PaneInput, INPUT);
+  const rename = args.findIndex((w, i) => w === "agent" && args[i + 1] === "rename");
+  if (meta >= 0 || rename >= 0) {
+    return args.slice(1).some((w) => w === "--help" || w === "-h") ? empty() : act(Action.PaneInput, INPUT);
+  }
   const input = (a: string, b?: string) => a === "pane" && /^(send-keys|send-text|run)$/.test(b ?? "");
   const guarded = (a: string, b?: string) =>
     /^(pane (split|move|close)|(?:tab|workspace) (create|close)|agent start)$/.test(a + " " + b);

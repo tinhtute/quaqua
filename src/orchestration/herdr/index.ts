@@ -23,6 +23,7 @@ export enum Verb {
   TabList = "TabList",
   PaneGet = "PaneGet",
   PaneReportMetadata = "PaneReportMetadata",
+  AgentRename = "AgentRename",
   PaneRead = "PaneRead",
   PaneProcessInfo = "PaneProcessInfo",
   PaneMove = "PaneMove",
@@ -79,6 +80,8 @@ export interface HerdrClient {
     wait?: { until: readonly string[]; timeoutMs: number },
   ): Promise<Reply>;
   agentSendKeys(name: string, keys: readonly string[]): Promise<Reply>;
+  /** `herdr agent rename TARGET NAME`: any pane's agent takes any name, from any process. */
+  agentRename(target: string, name: string): Promise<Reply>;
   notificationShow(title: string, body: string, sound?: string): Promise<Reply>;
   paneSplit(target: string, dir: string): Promise<Reply>;
   paneSplitIn(target: string, dir: string, cwd: string): Promise<Reply>;
@@ -249,6 +252,10 @@ export class CliHerdr implements HerdrClient {
 
   agentSendKeys(name: string, keys: readonly string[]): Promise<Reply> {
     return this.run(["agent", "send-keys", name, ...keys]);
+  }
+
+  agentRename(target: string, name: string): Promise<Reply> {
+    return this.run(["agent", "rename", target, name]);
   }
 
   notificationShow(title: string, body: string, sound?: string): Promise<Reply> {

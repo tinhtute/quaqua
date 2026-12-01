@@ -38,6 +38,8 @@ export class FakeHerdr implements HerdrClient {
   private readonly splits: Array<[string, string]> = [];
   private readonly splitCwds: Array<[string, string]> = [];
   private readonly pids = new Map<string, { shellPid: number; fgPids: number[] }>();
+  private readonly sessions = new Map<string, string>();
+  private readonly renamed: Array<[string, string]> = [];
   private readonly lose = new Map<string, Lose>();
   private readonly awaitingEnter = new Set<string>();
   private readonly textScript = new Map<string, string[]>();
@@ -134,6 +136,11 @@ export class FakeHerdr implements HerdrClient {
     this.pids.set(pane, { shellPid, fgPids: [...fgPids] });
   }
 
+  /** The `agent_session` herdr reports for a pane (normally set when the agent starts). */
+  setPaneSession(pane: string, session: string): void {
+    this.sessions.set(pane, session);
+  }
+
   setStatus(name: string, status: string): void {
     const a = this.agents.get(name);
     if (a) a.status = status;
@@ -227,6 +234,7 @@ export class FakeHerdr implements HerdrClient {
       startArgs: [...agentArgs],
       script: [],
     });
+    if (!this.sessions.has(pane)) this.sessions.set(pane, `sess:${name}`);
     if (blocked) {
       return Reply.err("agent_not_ready");
     }
@@ -320,6 +328,20 @@ export class FakeHerdr implements HerdrClient {
     return Reply.ok(JSON.stringify({ result: { ok: true } }));
   }
 
+  /** As herdr does it: any pane's agent takes any name, from any process, no refusal. */
+  async agentRename(target: string, name: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.AgentRename);
+    if (canned) return canned;
+    const a = this.agents.get(target);
+    if (!a) return Reply.err("not_found");
+    this.agents.delete(target);
+    this.agents.set(name, a);
+    this.renamed.push([target, name]);
+    return Reply.ok(
+      JSON.stringify({ result: { name, kind: a.kind, pane_id: a.pane, status: a.status } }),
+    );
+  }
+
   async notificationShow(title: string, body: string, sound?: string): Promise<Reply> {
     const canned = this.checkFault(Verb.NotificationShow);
     if (canned) return canned;
@@ -364,6 +386,7 @@ export class FakeHerdr implements HerdrClient {
     this.foreign.delete(pane);
     this.meta.delete(pane);
     this.pids.delete(pane);
+    this.sessions.delete(pane);
     for (const [name, a] of this.agents.entries()) {
       if (a.pane === pane) this.agents.delete(name);
     }
@@ -388,6 +411,7 @@ export class FakeHerdr implements HerdrClient {
           workspace_label: this.wsLabel(wsId),
           tokens: m?.tokens ?? {},
           display_agent: m?.display ?? null,
+          agent_session: this.sessions.get(paneId) ?? null,
           status: this.seededStatus.get(paneId) ?? "idle",
         };
       });
@@ -409,8 +433,9 @@ export class FakeHerdr implements HerdrClient {
     const canned = this.checkFault(Verb.TabClose);
     if (canned) return canned;
     if (!this.tabs.has(tab)) return Reply.err("not_found");
-    for (const [p, t] of [...this.panes.entries()]) {
-      if (t === tab) this.panes.delete(p);
+    for (const [p, t] of [...this.panes.entries()]) if (t === tab) {
+      this.panes.delete(p);
+      this.sessions.delete(p);
     }
     this.tabs.delete(tab);
     this.tabWs.delete(tab);
@@ -438,11 +463,10 @@ export class FakeHerdr implements HerdrClient {
     return Reply.ok(
       JSON.stringify({
         result: {
-          pane_id: pane,
-          tab_id: tabId,
-          workspace_id: wsId,
-          tokens: m?.tokens ?? {},
-          display_agent: m?.display ?? null,
+          pane: {
+            pane_id: pane, tab_id: tabId, workspace_id: wsId, tokens: m?.tokens ?? {},
+            display_agent: m?.display ?? null, agent_session: this.sessions.get(pane) ?? null,
+          },
         },
       }),
     );

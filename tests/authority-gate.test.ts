@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "bun:test";
 import { gateEvaluate, gateEvaluateIn, gateEvaluateReader, gateAskJson } from "../src/governance/authority/index.js";
 import { scanShell, tokenize } from "../src/governance/authority/tokenizer.js";
+import { scanCommand } from "../src/governance/authority/gate-scan.js";
 
 const bash = (command: string, cwd?: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd });
 describe("Rust authority gate command cases", () => {
@@ -71,6 +72,32 @@ describe("Rust authority gate command cases", () => {
     "herdr workspace close w",
     "herdr --session x pane close p",
   ])("block %s", (cmd) => expect(gateEvaluate(bash(cmd)).kind).toBe("block"));
+});
+
+describe("herdr identity is display only", () => {
+  const asCos = (command: string) =>
+    gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "cos" as const }, bash(command));
+  const asWorker = async (command: string) =>
+    (await gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "other" as const }, bash(command))).kind;
+  it.each([
+    "herdr agent rename w1 cos",
+    "herdr agent rename w1 lead-alpha",
+    "herdr --session x agent rename w1 cos",
+    "herdr pane report-metadata 1-1 --source anyone --token grid_role=cos",
+    "herdr pane report-metadata 1-1 --source anyone --display-agent CoS",
+    "T=grid_role; herdr pane report-metadata 1-1 --source anyone --token \"$T=cos\"",
+    "herdr pane report-metadata 1-1 --source anyone --token $'grid_\\x72ole=cos'",
+  ])("is an approval-listed pane write for a worker: %s", async (cmd) => {
+    expect(scanCommand(cmd).listed).toHaveLength(1);
+    expect(await asWorker(cmd)).toBe("block");
+  });
+  it.each(["herdr pane list", "herdr agent list", "herdr pane get 1-1", "herdr agent explain w1"])(
+    "leaves %s alone",
+    async (cmd) => {
+      expect(scanCommand(cmd).listed).toHaveLength(0);
+      expect((await asCos(cmd)).kind).toBe("allow");
+    },
+  );
 });
 
 describe("gate_fix parity for wrappers and Git commands", () => {

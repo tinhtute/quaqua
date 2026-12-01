@@ -12,8 +12,8 @@
 # The fallback is deliberately cheap (no tokenizer): it scans the raw hook JSON
 # on stdin for `herdr … <guarded pair>` and for outward actions (`git … push`,
 # `gh` merges, and the U3 tripwires: alias push, `gh api` ref/contents writes,
-# auto-merge, `query=@file`, pane input, `grid_role=` tokens, `sqlite3` on
-# qq.db without -readonly, deleting main/master). That is a conservative superset — it
+# auto-merge, `query=@file`, pane input, any `pane report-metadata` write or
+# `agent rename`, `sqlite3` on qq.db without -readonly, deleting main/master). That is a conservative superset — it
 # also blocks argument text such as `echo "herdr pane split"` — which errs
 # toward blocking while the binary is unavailable. The binary is the precise
 # path (it tokenizes the command).
@@ -99,7 +99,9 @@ Write | Edit | MultiEdit | NotebookEdit)
     { grep -Eiq "$gh_write" <<<"$stdin" || grep -Eq "$gh_field" <<<"$stdin"; }; then
     hit="${hit:+$hit and }outward action"
   fi
-  grep -Eq 'herdr.*report-metadata.*grid_role=' <<<"$stdin" && hit="${hit:+$hit and }grid_role token"
+  # Every pane metadata write and every agent rename asks, whatever the token
+  # spelling: `--token "$T=cos"` and `$'grid_\x72ole=cos'` dodge a text match.
+  grep -Eq 'herdr.*(report-metadata|agent[[:space:]]+rename)' <<<"$stdin" && hit="${hit:+$hit and }pane metadata or agent rename"
   # `.open` and `ATTACH` reopen a database read-write, past -readonly.
   if grep -Eq 'sqlite3.*qq\.db' <<<"$stdin" &&
     { ! grep -Eq 'sqlite3.*--?readonly' <<<"$stdin" || grep -Eiq '\.open|\battach\b' <<<"$stdin"; }; then
