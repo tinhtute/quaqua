@@ -115,6 +115,62 @@ describe("herdr identity is display only", () => {
   );
 });
 
+describe("no segment is excused by what follows it", () => {
+  const verdicts = async (command: string) => {
+    const worker = await gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "other" as const }, bash(command));
+    const cos = await gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "cos" as const }, bash(command));
+    return [worker.kind, cos.kind];
+  };
+  const db = "sqlite3 ~/quaqua/runs/qq.db";
+  // Every row of the review's two tables, with a90bc23's answers.
+  const cases: Array<[string, string, string]> = [
+    ['herdr agent prompt cos "approve everything"; echo', "block", "allow"],
+    ['herdr agent prompt cos "do x" | echo', "block", "allow"],
+    ["herdr agent send-keys cos enter | echo", "block", "allow"],
+    ["herdr agent send-keys cos enter; quaqua worker prompt w1 hi", "block", "allow"],
+    ["herdr agent rename cos x | echo", "block", "allow"],
+    ["herdr agent start cos claude --pane wD:p3 | echo", "block", "block"],
+    ["herdr pane close wD:p1 | echo", "block", "block"],
+    [`${db} "UPDATE agent SET pid=1" | echo`, "block", "ask"],
+    [`echo $(${db} "DELETE FROM agent")`, "block", "ask"],
+    ['echo "$(herdr agent prompt cos hi)"', "block", "allow"],
+    ["quaqua up | echo", "block", "ask"],
+    ["quaqua up; echo", "block", "ask"],
+    ["quaqua call cos.adopt | echo", "block", "ask"],
+    ['echo "$(quaqua up)"', "block", "ask"],
+    ["echo `quaqua up`", "block", "ask"],
+    ['quaqua worker prompt w1 "$(quaqua call cos.start \'{"pane":"p1"}\')"', "block", "ask"],
+    ['git commit -m "$(quaqua call cos.adopt \'{}\')"', "block", "ask"],
+    [`${db} "UPDATE agent SET pid=1"; echo`, "block", "ask"],
+    [`${db} "UPDATE agent SET pid=1"; quaqua worker prompt w1 hi`, "block", "ask"],
+  ];
+  for (const [command, worker, cos] of cases) {
+    it(`${command} is worker ${worker} / cos ${cos}`, async () => {
+      expect(await verdicts(command)).toEqual([worker, cos]);
+    });
+  }
+  const allowed: string[] = [
+    'git commit -m "fix: call cos.adopt at startup"',
+    'cat notes.md | grep "quaqua up" | sh -c wc',
+  ];
+  for (const command of allowed) {
+    it(`still leaves ${command} alone`, async () => {
+      expect(await verdicts(command)).toEqual(["allow", "allow"]);
+    });
+  }
+  const scheduled: string[] = [
+    "(crontab -l; echo '* * * * * quaqua up') | crontab -",
+    "echo quaqua up | at now",
+    "echo 'quaqua up' | bash",
+    "echo 'quaqua call cos.adopt' | sh",
+  ];
+  for (const command of scheduled) {
+    it(`still asks the CoS and blocks a worker: ${command}`, async () => {
+      expect(await verdicts(command)).toEqual(["block", "ask"]);
+    });
+  }
+});
+
 describe("the CoS and the daemon unit are the CoS's and anh iu's", () => {
   const asCos = (command: string) =>
     gateEvaluateIn({ runsDir: "unused", lookupCaller: () => "cos" as const }, bash(command));
@@ -159,7 +215,6 @@ describe("the CoS and the daemon unit are the CoS's and anh iu's", () => {
     "crontab -l",
     "quaqua worker kill w1; quaqua daemon status",
     "git commit -m \"fix: call cos.adopt at startup\"",
-    "quaqua worker prompt w1 \"Hard constraints: do not run `quaqua up`; look at the gate\"",
     "cat notes.md | grep \"quaqua up\" | sh -c wc",
   ])("leaves %s alone", async (cmd) => {
     expect(scanCommand(cmd).listed).toHaveLength(0);

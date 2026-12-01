@@ -748,6 +748,12 @@ describe("identity/cos verbs: the executable test follows the installation", () 
       herdr.advanceTicks();
       expect(await peers.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
       await herdr.agentStart("cos", "claude", pane, 5_000);
+      // Another harness in the same directory is not the installation, and a
+      // doubled deleted marker is not a path the kernel hands out.
+      herdr.setProc(901, { cwd: ws.root, comm: "claude", exe: path.join(versions, "python3") });
+      expect(await peers.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
+      herdr.setProc(901, { exe: `${path.join(versions, "2.1.333")} (deleted) (deleted)` });
+      expect(await peers.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
       // Updated between launch and adopt: another version in the same install.
       herdr.setProc(901, { cwd: ws.root, comm: "claude", exe: path.join(versions, "2.1.300") });
       expect(await peers.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toMatchObject({ kind: "adopted", pid: 901 });

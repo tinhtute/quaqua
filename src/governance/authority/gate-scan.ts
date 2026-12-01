@@ -420,20 +420,6 @@ const cosText = /(?:^|[^\w-])(?:quaqua|call)\s+(?:call\s+)?(?:up(?:[^a-zA-Z0-9_-
 /** The shells that run text handed to them, and the schedulers that run it later. */
 const shellsRunText = /^(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|fish|ash)$/;
 const schedulers = /^(?:\S*\/)?(?:crontab|at|batch)$/;
-/** Commands whose argument is a message: a substitution inside it is text, not a job. */
-const messageCommands = /^(?:quaqua (?:worker prompt|mail|call|backlog|playbook|source|config)|git commit|echo|printf)$/;
-
-/** True when every command after `k` is a message command, so `k` fed text to one. */
-function carriedAsText(commands: readonly string[][], k: number): boolean {
-  if (k + 1 >= commands.length) return false;
-  for (let j = k + 1; j < commands.length; j++) {
-    const seg = commands[j]!;
-    const i = commandIndex(seg);
-    const head = [basename(seg[i] ?? ""), ...seg.slice(i + 1, i + 3)].join(" ").trim();
-    if (!messageCommands.test(head)) return false;
-  }
-  return true;
-}
 
 export function scanCommand(command: string, depth = 0, deep = true): Scan {
   if (depth > 32) return blocked(PANE);
@@ -464,9 +450,7 @@ export function scanCommand(command: string, depth = 0, deep = true): Scan {
   for (const seg of commands) {
     const i = commandIndex(seg), base = i < 0 ? "" : basename(seg[i]!);
     const args = seg.slice(i + 1);
-    // A backtick inside a brief is a substitution to the shell, but the brief is
-    // the argument of a message command: what it quotes is text, not a job.
-    if (!carriedAsText(commands, commands.indexOf(seg))) add(f, checkWords(seg, depth, deep));
+    add(f, checkWords(seg, depth, deep));
     add(f, gitEnv(seg, depth));
     if (/^(cd|pushd|popd|chdir)$/.test(base)) {
       const dest = args.find((w) => !w.startsWith("-"));

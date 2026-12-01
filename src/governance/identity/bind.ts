@@ -229,10 +229,16 @@ export function isHarness(
  * `claude` in /tmp, another harness's directory, the filesystem root — is foreign.
  */
 export function sameInstallation(got: string, want: string): boolean {
+  // One marker only: `x (deleted) (deleted)` is not a path the kernel hands out.
   const clean = got.replace(/ \(deleted\)$/, "");
+  if (clean.endsWith(" (deleted)")) return false;
   if (clean === want) return true;
   const dir = path.dirname(clean);
-  return dir !== "/" && dir === path.dirname(want) && path.basename(clean).length > 0;
+  // A shared directory is only an installation when both names are versions:
+  // `/usr/bin/python3` next to `/usr/bin/claude` is not the claude install.
+  const version = /^[0-9]+(?:\.[0-9]+)*$/;
+  return dir !== "/" && dir === path.dirname(want) &&
+    version.test(path.basename(clean)) && version.test(path.basename(want));
 }
 
 /** One pane, as herdr describes it: the shell that started its harness. */
