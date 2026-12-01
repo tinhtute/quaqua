@@ -100,6 +100,7 @@ describe("herdr identity is display only", () => {
     "herdr agent release-agent w1",
     "herdr pane send-keys 1-1 x",
     "herdr pane report-agent-session 1-1 --source anyone --agent claude --agent-session-id abc",
+    "herdr workspace rename w1 farm",
   ])("is an approval-listed pane action for a worker: %s", async (cmd) => {
     expect(scanCommand(cmd).listed).toHaveLength(1);
     expect(await asWorker(cmd)).toBe("block");
@@ -128,6 +129,8 @@ describe("the CoS and the daemon unit are the CoS's and anh iu's", () => {
     "systemctl --user restart quaqua-daemon",
     "systemctl --user kill quaqua-daemon.service",
     "launchctl bootout gui/501/com.quaqua.daemon",
+    "pkill -f 'quaqua daemon'",
+    "kill $(pgrep -f 'quaqua daemon')",
     "echo '{}' > runs/cos.binding.json",
     "rm -f runs/cos.binding.json",
     "python3 -c \"open('runs/cos.binding.json','w').write('x')\"",
@@ -144,6 +147,7 @@ describe("the CoS and the daemon unit are the CoS's and anh iu's", () => {
     "herdr agent list",
     "systemctl --user status quaqua-daemon",
     "cat runs/cos.binding.json",
+    "herdr workspace list",
   ])("leaves %s alone", async (cmd) => {
     expect(scanCommand(cmd).listed).toHaveLength(0);
     expect((await asCos(cmd)).kind).toBe("allow");

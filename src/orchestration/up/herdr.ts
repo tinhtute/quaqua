@@ -60,8 +60,8 @@ export function cosPane(lists: PaneLists, workspace: string, recorded?: CosIdent
     throw new Error(`every pane of workspace ${workspace} hosts a worker (grid_role=worker); close one or give the CoS its own tab`);
   }
   const live = (pane: string) => agentInPaneJson(lists.agents, pane);
-  const tagged = cands.find((p) => p.role === "cos");
-  if (tagged) return { pane: tagged.id, live: live(tagged.id) !== null };
+  // The daemon's record picks the pane. A pane token (`grid_role=cos`) is
+  // display only: any pane can write one, so it never chooses the CoS.
   if (recorded && cands.some((p) => p.id === recorded.paneId)) {
     // A binding's pane is the CoS pane; a harness that reports no session (Pi)
     // records an empty one, and the pane still wins.

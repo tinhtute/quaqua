@@ -26,6 +26,8 @@ export enum Verb {
   PaneReportMetadata = "PaneReportMetadata",
   AgentRename = "AgentRename",
   PaneRead = "PaneRead",
+  PaneSendKeys = "PaneSendKeys",
+  PaneRun = "PaneRun",
   PaneProcessInfo = "PaneProcessInfo",
   PaneMove = "PaneMove",
   WorkspaceList = "WorkspaceList",
@@ -101,6 +103,10 @@ export interface HerdrClient {
     display?: string,
   ): Promise<Reply>;
   paneRead(pane: string, lines: number): Promise<Reply>;
+  /** `herdr pane send-keys PANE KEYS...`: keys to a pane, addressed by id, never by an agent name. */
+  paneSendKeys(pane: string, keys: readonly string[]): Promise<Reply>;
+  /** `herdr pane run PANE CMD`: types `cmd` into the pane's own shell, so no herdr name is needed. */
+  paneRun(pane: string, command: string): Promise<Reply>;
   paneProcessInfo(pane: string): Promise<Reply>;
 }
 
@@ -169,8 +175,7 @@ export async function promptLanded(
  * dialog, or keys that do not land, return without throwing.
  */
 export async function acceptTrustDialog(
-  client: Pick<HerdrClient, "paneRead" | "agentSendKeys" | "agentWait">,
-  name: string,
+  client: Pick<HerdrClient, "paneRead" | "paneSendKeys">,
   pane: string,
 ): Promise<void> {
   const read = async (lines: number): Promise<string> => {
@@ -189,19 +194,14 @@ export async function acceptTrustDialog(
   }
   if (!drawn.includes("trust")) return;
   try {
-    if (!(await client.agentSendKeys(name, ["down", "enter"])).ok) return;
+    // Addressed by pane id: the herdr agent name 'cos' can be squatted by any pane.
+    if (!(await client.paneSendKeys(pane, ["down", "enter"])).ok) return;
   } catch {
     return;
   }
   for (let index = 0; index < 60; index++) {
     const tail = (await read(12)).trim();
-    if (tail && !tail.includes("trust")) {
-      try {
-        if ((await client.agentWait(name, ["idle"], 1_000)).ok) return;
-      } catch {
-        return;
-      }
-    }
+    if (tail && !tail.includes("trust")) return;
     if (index < 59) await delay(500);
   }
 }
@@ -348,6 +348,14 @@ export class CliHerdr implements HerdrClient {
 
   paneRead(pane: string, lines: number): Promise<Reply> {
     return this.run(["pane", "read", pane, "--source", "recent-unwrapped", "--lines", String(lines)]);
+  }
+
+  paneSendKeys(pane: string, keys: readonly string[]): Promise<Reply> {
+    return this.run(["pane", "send-keys", pane, ...keys]);
+  }
+
+  paneRun(pane: string, command: string): Promise<Reply> {
+    return this.run(["pane", "run", pane, command]);
   }
 
   paneMove(pane: string, to: MoveTo): Promise<Reply> {

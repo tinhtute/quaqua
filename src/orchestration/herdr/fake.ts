@@ -54,6 +54,8 @@ export class FakeHerdr implements HerdrClient {
   private readonly ticks = new Map<number, number>();
   private boot = "boot-fake";
   private nextPid = 900;
+  private readonly typed: Array<[string, string]> = [];
+  private readonly paneKeys: Array<[string, readonly string[]]> = [];
 
   private checkFault(verb: Verb): Reply | null {
     if (this.failNext) {
@@ -234,6 +236,10 @@ export class FakeHerdr implements HerdrClient {
     return [...this.recordedNotifications];
   }
 
+  keysToPanes(): Array<[string, readonly string[]]> {
+    return [...this.paneKeys];
+  }
+
   getSplits(): Array<[string, string]> {
     return [...this.splits];
   }
@@ -279,10 +285,14 @@ export class FakeHerdr implements HerdrClient {
     // The harness is a direct child of the pane shell, as a real one is.
     const shell = this.pids.get(pane)?.shellPid;
     if (shell !== undefined) {
-      this.nextPid += 1;
-      const pid = this.nextPid;
-      this.tree.set(shell, [...(this.tree.get(shell) ?? []), { pid, exe: kind }]);
-      this.ticks.set(pid, 1000 + pid);
+      const seen = this.tree.get(shell) ?? [];
+      // One child per executable under the shell, as a real pane has.
+      if (!seen.some((child) => child.exe === kind)) {
+        this.nextPid += 1;
+        const pid = this.nextPid;
+        this.tree.set(shell, [...seen, { pid, exe: kind }]);
+        this.ticks.set(pid, 1000 + pid);
+      }
     }
     if (blocked) {
       return Reply.err("agent_not_ready");
@@ -572,6 +582,37 @@ export class FakeHerdr implements HerdrClient {
       entry.display = display;
     }
     this.meta.set(pane, entry);
+    return Reply.ok(JSON.stringify({ result: { ok: true } }));
+  }
+
+  /** The commands `pane run` typed into a pane, so a test can say what the daemon launched. */
+  get paneRuns(): Array<[string, string]> {
+    return [...this.typed];
+  }
+
+  async paneSendKeys(pane: string, keys: readonly string[]): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneSendKeys);
+    if (canned) return canned;
+    if (!this.panes.has(pane)) return Reply.err("not_found");
+    this.paneKeys.push([pane, [...keys]]);
+    if (keys.includes("enter")) this.sessions.has(pane);
+    return Reply.ok(JSON.stringify({ result: { ok: true } }));
+  }
+
+  async paneRun(pane: string, command: string): Promise<Reply> {
+    const canned = this.checkFault(Verb.PaneRun);
+    if (canned) return canned;
+    if (!this.panes.has(pane)) return Reply.err("not_found");
+    this.typed.push([pane, command]);
+    // The pane shell forks the command, so it becomes a direct child, as on a real pane.
+    const shell = this.pids.get(pane)?.shellPid;
+    if (shell !== undefined) {
+      this.nextPid += 1;
+      const pid = this.nextPid;
+      const word = (command.split(/\s+/)[0] ?? "").replace(/^'+|'+$/g, "");
+      this.tree.set(shell, [...(this.tree.get(shell) ?? []), { pid, exe: word }]);
+      this.ticks.set(pid, 1000 + pid);
+    }
     return Reply.ok(JSON.stringify({ result: { ok: true } }));
   }
 

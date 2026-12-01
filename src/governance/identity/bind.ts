@@ -21,6 +21,8 @@ export interface CosBinding {
   bootId: string;
   /** The launch name from `roles.cos.harness`. */
   harness: string;
+  /** The herdr workspace id the daemon pinned as the farm's; a label never names it. */
+  workspaceId: string;
   /** A resume hint for `up`; a harness that reports no session leaves it empty. */
   agentSession: string;
   boundMs: number;
@@ -49,11 +51,7 @@ export interface ProcFacts {
 
 /** Why a platform without `/proc` cannot bind the CoS, for the refusal `up` prints. */
 export function unsupportedPlatform(): string {
-  return (
-    `the CoS binding reads /proc, which only Linux has (this is ${process.platform}): a bound ` +
-    `process cannot be verified here, so the harness in the pane stays the read-only Principal — ` +
-    `run \`quaqua up\` on Linux; here, start the harness in its pane by hand and it reads only`
-  );
+  return `a CoS binding needs /proc, which only Linux has (this is ${process.platform}): the harness in the pane stays the read-only Principal`;
 }
 
 function readText(file: string): string | null {
@@ -108,7 +106,6 @@ export const linuxProc: ProcFacts = {
   },
 };
 
-export type OsProcFactsReader = ProcFacts;
 let registeredProc: ProcFacts | null = null;
 
 /** Replaces the `/proc` reader below, for a test seam or a native probe; `null` restores it. */
@@ -121,17 +118,25 @@ export function procFacts(): ProcFacts {
   return registeredProc ?? linuxProc;
 }
 
-/** True when a child's executable is the harness `up` launched (`claude`, `pi`, ...). */
-export function sameExecutable(exe: string, harness: string): boolean {
-  const name = path.basename(exe.trim());
-  return name.length > 0 && name === harness;
+/** What herdr says about the pane a binding names: its workspace and its shell. */
+export interface PaneFacts {
+  paneId: string;
+  workspaceId: string | null;
+  shell: number | null;
 }
 
 /**
- * Whether the kernel still shows the bound process: right boot, right pid, right
- * start ticks. A pid that was reused after a reboot fails at `bootId` or ticks.
+ * The one check a binding must pass, at bind time and again whenever it is read:
+ * right boot, right pid, right start ticks, the daemon's pinned workspace, and
+ * the bound pid still the single child of that pane's shell running the recorded
+ * harness. The verb that writes a binding and the daemon that reloads one run
+ * this same function, so a hand-written file passes exactly what a verb may write.
  */
-export function alive(binding: CosBinding, proc: ProcFacts = procFacts()): { live: boolean; why: string } {
+export function verifyBinding(
+  binding: CosBinding,
+  facts: PaneFacts | null,
+  proc: ProcFacts = procFacts(),
+): { live: boolean; why: string } {
   if (!proc.supported) return { live: false, why: unsupportedPlatform() };
   const boot = proc.bootId();
   if (boot === null) return { live: false, why: "the boot id cannot be read, so the binding cannot be checked" };
@@ -143,7 +148,33 @@ export function alive(binding: CosBinding, proc: ProcFacts = procFacts()): { liv
   if (ticks !== binding.startTicks) {
     return { live: false, why: `pid ${binding.pid} is another process (start ticks ${ticks}, bound ${binding.startTicks})` };
   }
-  return { live: true, why: `pid ${binding.pid}` };
+  if (facts === null) return { live: false, why: `pane ${binding.paneId} is gone, so the bound pid has no pane` };
+  if (facts.workspaceId === null || facts.workspaceId !== binding.workspaceId) {
+    return {
+      live: false,
+      why: `pane ${binding.paneId} is in workspace ${facts.workspaceId ?? "unknown"}, not the pinned ${binding.workspaceId}`,
+    };
+  }
+  if (facts.shell === null) return { live: false, why: `pane ${binding.paneId} reports no shell pid` };
+  const kids = proc.children(facts.shell);
+  const exeOf = (child: Child): string => (child.exe.trim().split("/").pop() ?? "");
+  const mine = kids.find((child) => child.pid === binding.pid);
+  if (mine === undefined) {
+    return { live: false, why: `pane ${binding.paneId} shell ${facts.shell} did not start pid ${binding.pid}` };
+  }
+  if (exeOf(mine) !== binding.harness) {
+    return {
+      live: false,
+      why: `pid ${binding.pid} is '${exeOf(mine)}', not the recorded harness '${binding.harness}'`,
+    };
+  }
+  if (kids.filter((child) => exeOf(child) === binding.harness).length !== 1) {
+    return {
+      live: false,
+      why: `pane ${binding.paneId} shell ${facts.shell} runs more than one '${binding.harness}'`,
+    };
+  }
+  return { live: true, why: `pid ${binding.pid} in pane ${binding.paneId}` };
 }
 
 /** The binding `runs/cos.binding.json` holds, or `null` when it is absent or unusable. */
@@ -168,13 +199,15 @@ export function loadBinding(runsDir: string | null): CosBinding | null {
   const pid = num("pid");
   const startTicks = num("start_ticks");
   const bootId = text("boot_id");
-  if (!paneId || pid === null || pid <= 0 || startTicks === null || !bootId) return null;
+  const workspaceId = text("workspace_id");
+  if (!paneId || pid === null || pid <= 0 || startTicks === null || !bootId || !workspaceId) return null;
   return {
     paneId,
     pid,
     startTicks,
     bootId,
     harness: text("harness"),
+    workspaceId,
     agentSession: text("agent_session"),
     boundMs: num("bound_ms") ?? 0,
     by: text("by"),
@@ -199,6 +232,7 @@ export function writeBinding(runsDir: string, binding: CosBinding | null): void 
       start_ticks: binding.startTicks,
       boot_id: binding.bootId,
       harness: binding.harness,
+      workspace_id: binding.workspaceId,
       agent_session: binding.agentSession,
       bound_ms: binding.boundMs,
       by: binding.by,
@@ -232,11 +266,21 @@ export class CosBindings {
     return this.binding;
   }
 
-  /** The held binding and whether the kernel still shows its process. */
-  alive(): { live: boolean; why: string; binding: CosBinding | null } {
+  /**
+   * The held binding and whether it still passes every check: the kernel shows the
+   * pid, the pane is still the farm's, and the pid is still that pane shell's one
+   * child running the recorded harness.
+   */
+  verify(facts: PaneFacts | null): { live: boolean; why: string; binding: CosBinding | null } {
     const binding = this.binding;
     if (binding === null) return { live: false, why: "no binding", binding: null };
-    return { ...alive(binding, this.proc), binding };
+    return { ...verifyBinding(binding, facts, this.proc), binding };
+  }
+
+  /** Forgets the binding (memory and file): the daemon starts unbound. */
+  clear(): void {
+    this.binding = null;
+    if (this.runsDir !== null) writeBinding(this.runsDir, null);
   }
 
   /** Binds `b`, in memory first (a read-only runs dir cannot make the daemon forget). */

@@ -124,7 +124,7 @@ function herdr(args: readonly string[]): Scan {
   if (args.some((w, i) => w === "pane" && /^report-/.test(args[i + 1] ?? ""))) {
     return helps ? empty() : act(Action.PaneInput, INPUT);
   }
-  if (args.some((w, i) => w === "agent" && args[i + 1] === "rename")) {
+  if (args.some((w, i) => (w === "agent" || w === "workspace") && args[i + 1] === "rename")) {
     return helps ? empty() : act(Action.PaneInput, INPUT);
   }
   // Driving another agent's pane: a prompt, keys, an attach, a clear or a
@@ -141,6 +141,13 @@ function herdr(args: readonly string[]): Scan {
   if (pos < 0 || !args.slice(0, pos).every((w, i) => w.startsWith("-") || args[i - 1]?.startsWith("-"))
     || ["--help", "-h"].includes(args[pos + 2] ?? "")) return empty();
   return blocked(PANE);
+}
+
+/** `kill`, `pkill` and `killall` aimed at this daemon: a caller never stops it. */
+function signal(base: string, args: readonly string[]): Scan {
+  const words = args.filter((w) => !w.startsWith("-"));
+  if (!words.some((w) => /quaqua/.test(w)) || !words.some((w) => /daemon|main\.js|dist\//.test(w))) return empty();
+  return base === "killall" ? blocked(SERVER_STOP) : act(Action.DbWrite, UNIT);
 }
 
 /** `systemctl --user stop quaqua-daemon.service` and its launchd twins. */
@@ -380,6 +387,9 @@ function checkWords(words: readonly string[], depth: number, deep: boolean, flat
     }
   }
   if (base === "systemctl" || base === "launchctl") return serviceManager(base, args);
+  if (base === "kill" || base === "pkill" || base === "killall" || base === "pgrep") {
+    return base === "pgrep" ? empty() : signal(base, args);
+  }
   const reads = readOnlyCommand(base, args);
   if (!reads && args.some((w) => recordFile(basename(w)) || (interpreter(base) && /cos\.(binding|identity)\.json/.test(w)))) add(f, act(Action.DbWrite, RECORD));
   if (!reads && args.some((w) => basename(w) === "qq.db" || (interpreter(base) && w.includes("qq.db")))) add(f, act(Action.DbWrite, DB));
@@ -405,6 +415,11 @@ function checkWords(words: readonly string[], depth: number, deep: boolean, flat
 export function scanCommand(command: string, depth = 0, deep = true): Scan {
   if (depth > 32) return blocked(PANE);
   const f = empty();
+  // A literal signal aimed at this daemon, even through `$(pgrep …)`: a caller
+  // never stops the daemon, and no tokenization should be able to hide it.
+  if (/(?:^|[^\w-])(?:kill|pkill|killall)[^\n]*\bquaqua\b[^\n]*\bdaemon\b/.test(command)) {
+    add(f, act(Action.DbWrite, UNIT));
+  }
   const { commands, redirects, indeterminate } = scanShell(command);
   if (indeterminate) return blocked(PANE);
   let cd: Target;

@@ -206,7 +206,8 @@ describe("worker spawn caller", () => {
     process.env.QUAQUA_RUNS_DIR = ctx.runsDir;
     try {
       const cos = herdr.seedPane("cos");
-      herdr.setPaneProcesses(cos, process.pid);
+      // This test process is the harness: its parent started it, as a pane shell does.
+      herdr.setPaneProcesses(cos, process.ppid, [{ pid: process.pid, exe: "ni" }]);
       await herdr.agentStart("cos", "ni", cos, 5_000);
       // The daemon bound the harness `up` started there: herdr names and tokens name nobody.
       herdr.setStartTicks(process.pid, 4242);
@@ -215,7 +216,7 @@ describe("worker spawn caller", () => {
       const bindings = new CosBindings(ctx.runsDir, herdr.procFacts());
       bindings.set({
         paneId: cos, pid: process.pid, startTicks: 4242, bootId: "boot-fake", harness: "ni",
-        agentSession: "", boundMs: 1, by: "cos.start",
+        workspaceId: "w1", agentSession: "", boundMs: 1, by: "cos.start",
       });
       await expect(workerSpawnAs(env(), ctx.deps, herdr, process.pid, ctx.anchor, "example-lead", args("sude-one")))
         .rejects.toThrow("QQ_AGENT claims 'example-lead' but this pane runs 'cos'");

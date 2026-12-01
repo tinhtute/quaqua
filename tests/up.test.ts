@@ -158,10 +158,14 @@ it("selects a tagged or matching recorded CoS pane ahead of fallback tab order, 
     tabs: '{"result":{"tabs":[{"tab_id":"w1:t1"},{"tab_id":"w1:t2"}]}}',
     agents: '{"result":{"agents":[{"pane_id":"p2","agent_status":"idle","agent_session":{"value":"old"}}]}}',
   });
-  expect(cosPane(lists("cos"), "w1")).toEqual({ pane: "p2", live: true });
+  // A tag names nobody: the recorded pane wins, and with no record tab order decides.
+  expect(cosPane(lists("cos"), "w1")).toEqual({ pane: "p1", live: false });
+  expect(cosPane(lists("cos"), "w1", { paneId: "p1", agentSession: "" })).toEqual({ pane: "p1", live: false });
   expect(cosPane(lists(), "w1", { paneId: "p2", agentSession: "old" })).toEqual({ pane: "p2", live: true });
   expect(cosPane(lists(), "w1", { paneId: "p2", agentSession: "stale" })).toEqual({ pane: "p1", live: false });
   expect(cosPane(lists("worker"), "w1", { paneId: "p2", agentSession: "old" }).pane).toBe("p1");
+  // A worker pane is never the CoS, even when it is the recorded one.
+  expect(cosPane(lists(undefined, false), "w1", { paneId: "p3", agentSession: "x" }).pane).toBe("p1");
   expect(() => cosPane(lists(undefined, true), "w1")).toThrow("hosts a worker");
   expect(() => cosPane(lists(), "missing")).toThrow("has no pane");
   expect(agentInPaneJson(lists().agents, "p2")).toMatchObject({ name: null, status: "idle", session: "old" });
@@ -267,7 +271,7 @@ it("reports the pane's own words when the daemon's start fails", async () => {
     const pane = herdr.seedPane("main");
     herdr.setPaneProcesses(pane, 500);
     herdr.setPaneText(pane, "Error: cannot find extension .qq/pi-gate.ts");
-    herdr.setReply(Verb.Start, Reply.err("agent_not_ready"));
+    herdr.setReply(Verb.Start, Reply.err("agent_start_failed"));
     const db = openDb(ws.dbPath());
     try {
       for (const [key, value] of [
@@ -279,7 +283,7 @@ it("reports the pane's own words when the daemon's start fails", async () => {
       }
       const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
       await expect(
-        startCos({ runsDir: ws.runsDir(), db, herdr, bindings, proc: herdr.procFacts(), farm: "main",
+        startCos({ runsDir: ws.runsDir(), db, herdr, bindings, proc: herdr.procFacts(), workspaceId: "w1",
           sleep: () => Promise.resolve() },
           { verb: COS_START, caller: PRINCIPAL, caller_pane: null, args: { pane } } as never),
       ).rejects.toMatchObject({ message: expect.stringContaining("Error: cannot find extension .qq/pi-gate.ts") });

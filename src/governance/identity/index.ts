@@ -7,7 +7,7 @@ import { DB_FILE } from "../../core/db/path.js";
 import { CliHerdr, type HerdrClient, type Reply } from "../../orchestration/herdr/index.js";
 import type { JsonValue, RpcRequest } from "../../core/rpc/index.js";
 import type { FullDaemonCtx } from "../../daemon/types.js";
-import { CosBindings, HerdrPeers, loadCosIdentity } from "./peer.js";
+import { CosBindings, HerdrPeers, loadCosIdentity, paneAgentSession } from "./peer.js";
 import { adoptCos, COS_ADOPT, COS_START, startCos } from "./verbs.js";
 
 export * from "./peer.js";
@@ -123,17 +123,6 @@ function displayAgent(val: JsonValue): string | null {
   const pane = getPaneObj(val);
   const v = pane?.display_agent;
   return typeof v === "string" ? v : null;
-}
-
-function agentSession(val: JsonValue): string | null {
-  const pane = getPaneObj(val);
-  const s = pane?.agent_session;
-  if (typeof s === "string" && s.length > 0) return s;
-  if (s && typeof s === "object" && !Array.isArray(s)) {
-    const inner = (s as Record<string, unknown>).value;
-    if (typeof inner === "string" && inner.length > 0) return inner;
-  }
-  return null;
 }
 
 /**
@@ -293,7 +282,7 @@ export async function heal(
   // A harness that reports no session (Pi) has an empty one; the tokens are display
   // only, so re-tagging it is safe. A recorded session that no longer matches is a
   // pane id herdr handed on: leave it alone.
-  if (identity.agentSession !== "" && agentSession(got) !== identity.agentSession) {
+  if (identity.agentSession !== "" && paneAgentSession(got as Record<string, unknown>) !== identity.agentSession) {
     return [];
   }
   const label = labelOverride ?? cosLabelIn(runsDir);
@@ -336,7 +325,7 @@ export const INSTALL: Install = (registry: Registry, daemon?: DaemonHost): void 
     // One binding for the daemon's life: `cos.start`/`cos.adopt` move it and the
     // resolver sees the move; the file is read once, here, when the daemon starts.
     const bindings = new CosBindings(runsDir);
-    peerDaemon.requirePeer(HerdrPeers.withCosBootstrap(herdr, runsDir, undefined, undefined, bindings));
+    peerDaemon.requirePeer(new HerdrPeers(herdr, runsDir, undefined, undefined, bindings));
     // The daemon hands its verbs a FullDaemonCtx; the contract only knows DaemonCtx.
     const verb = (run: typeof startCos) => (ctx: unknown, req: RpcRequest) => {
       const full = ctx as FullDaemonCtx;
