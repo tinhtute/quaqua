@@ -19,8 +19,8 @@ type Effect<T> = T | Promise<T>;
 
 /** What `cos.start` and `cos.adopt` answer. */
 export interface CosStarted {
-  kind: "started" | "resumed" | "live" | "adopted";
-  pane: string;
+  kind: "started" | "resumed" | "live" | "adopted" | "none";
+  pane: string | null;
   pid: number | null;
 }
 
@@ -28,8 +28,8 @@ export interface DaemonHost {
   service(): ServiceNames;
   /** Ask the daemon to start the CoS in `pane`; `resume` is a hint, never proof. */
   cosStart(pane: string, resume: string | null): Effect<CosStarted>;
-  /** Ask the daemon to bind the harness already running in `pane`. */
-  cosAdopt(pane: string): Effect<CosStarted>;
+  /** Ask the daemon to bind the one harness its kernel scan allows; no pane is named. */
+  cosAdopt(): Effect<CosStarted>;
   ping(): Effect<Ping>;
   unitInstalled(): Effect<boolean>;
   startUnit(): Effect<void>;
@@ -131,16 +131,19 @@ export class ServiceHost implements DaemonHost {
     if (resume !== null && resume.length > 0) body.resume = resume;
     return this.cos(COS_START, body);
   }
-  cosAdopt(pane: string): Promise<CosStarted> {
-    return this.cos(COS_ADOPT, { pane });
+  cosAdopt(): Promise<CosStarted> {
+    return this.cos(COS_ADOPT, {});
   }
   private async cos(verb: string, body: Record<string, string>): Promise<CosStarted> {
     const out = await rpcCall({ runsDir: this.runsDir }, verb, body);
     const v = out && typeof out === "object" && !Array.isArray(out) ? (out as Record<string, unknown>) : {};
     const kind = v.kind;
     return {
-      kind: kind === "resumed" || kind === "live" || kind === "adopted" || kind === "started" ? kind : "started",
-      pane: typeof v.pane === "string" ? v.pane : body.pane!,
+      kind:
+        kind === "resumed" || kind === "live" || kind === "adopted" || kind === "none" || kind === "started"
+          ? kind
+          : "started",
+      pane: typeof v.pane === "string" ? v.pane : (body.pane ?? null),
       pid: typeof v.pid === "number" ? v.pid : null,
     };
   }

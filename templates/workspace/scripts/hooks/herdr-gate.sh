@@ -105,9 +105,9 @@ Write | Edit | MultiEdit | NotebookEdit)
     hit="${hit:+$hit and }pane metadata, pane input or agent rename"
   # The CoS's own verbs, at the head of a shell word: `up` starts or adopts it,
   # `call cos.*` drives it. Anchored so `quaqua upgrade` and quoted prose pass.
-  grep -Eq '(^|"|[;&|])[[:space:]]*(quaqua|call)[[:space:]]+(call[[:space:]]+)?(up([^a-zA-Z0-9_-]|$)|cos\.)' <<<"$stdin" && hit="${hit:+$hit and }CoS start/adopt"
+  grep -Eq '(^|[";&|(]|\$\(|`)[[:space:]]*(quaqua|call)[[:space:]]+(call[[:space:]]+)?(up([^a-zA-Z0-9_-]|$)|cos\.|["'"'"'\\]*\$)' <<<"$stdin" && hit="${hit:+$hit and }CoS start/adopt"
   # Stopping the daemon by signal is the same act as stopping its unit.
-  grep -Eq '(^|"|[;&|])[[:space:]]*(kill|pkill|killall)[^"|;&]*(quaqua|daemon)[^"|;&]*(daemon|main\.js|dist/)' <<<"$stdin" && hit="${hit:+$hit and }daemon kill"
+  grep -Eq '(^|[";&|(]|\$\(|`)[[:space:]]*(kill|pkill|killall)[^"|;&]*(quaqua|dist/main\.js)[^"|;&]*(daemon|main\.js)' <<<"$stdin" && hit="${hit:+$hit and }daemon kill"
   # The daemon unit: stopping, restarting or killing it is anh iu's, not a worker's.
   grep -Eq '(systemctl|launchctl).*(stop|restart|try-restart|reload-or-restart|kill|bootout|unload).*(quaqua-daemon|com\.quaqua\.daemon)|(systemctl|launchctl).*(quaqua-daemon|com\.quaqua\.daemon).*(stop|restart|kill|bootout|unload)' <<<"$stdin" &&
     hit="${hit:+$hit and }daemon unit control"

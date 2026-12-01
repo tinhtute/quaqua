@@ -59,18 +59,19 @@ async function ensureCos(
   host: UpHost,
   daemon: DaemonHost,
   launch: CosLaunch,
-  { pane, live }: CosPane,
+  { pane }: CosPane,
   resume: string | null,
 ): Promise<Cos> {
-  if (live || await host.agentInPane(pane)) {
-    const adopted = await daemon.cosAdopt(pane);
-    if (adopted.kind === "adopted") {
-      host.line(
-        `quaqua up: the CoS was already running in pane ${pane} and read only until now; adopted it`,
-      );
-      return "adopted";
-    }
-    host.line(`quaqua up: the CoS is running in pane ${pane} (${launch.harness})`);
+  // The daemon's kernel scan decides first: one harness already running in the
+  // workspace root is adopted, whoever launched it (a herdr restart, a hand
+  // relaunch, a reboot). The caller names no pane, so nothing here picks the CoS.
+  const adopted = await daemon.cosAdopt();
+  if (adopted.kind === "adopted") {
+    host.line(`quaqua up: adopted the CoS already running in pane ${adopted.pane}`);
+    return "adopted";
+  }
+  if (adopted.kind === "live") {
+    host.line(`quaqua up: the CoS is running in pane ${adopted.pane} (${launch.harness})`);
     return "live";
   }
   const driver = Registry.native().get(launch.harness);
@@ -97,7 +98,7 @@ async function ensureCos(
     throw new CliError(1, `the CoS (${launch.harness}) did not start in pane ${pane}: ${message(error)}${hookNote}`);
   }
   if (started.kind === "live") {
-    host.line(`quaqua up: the CoS is already bound in pane ${started.pane}`);
+    host.line(`quaqua up: the CoS is running in pane ${started.pane}`);
     return "live";
   }
   if (started.kind === "resumed") {

@@ -1,39 +1,52 @@
 import type { DatabaseSync } from "../../core/db/sqlite.js";
 import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../../core/rpc/index.js";
+import { dirname } from "node:path";
+import { realpathSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 import { COS_ROLE, cosLaunch, type CosLaunch } from "../../governance/config/index.js";
+import { NATIVE_HARNESSES } from "../../governance/config/parse.js";
 import { Registry } from "../../orchestration/driver/index.js";
 import { acceptTrustDialog, Reply, type HerdrClient } from "../../orchestration/herdr/index.js";
-import { agentRowsOn, openAgentOn, paneAgentSession, type CosBinding } from "./peer.js";
-import { verifyBinding, type Child, type CosBindings, type PaneFacts, type ProcFacts } from "./bind.js";
+import { agentRowsOn, openAgentOn, parentPid, paneAgentSession } from "./peer.js";
+import {
+  isHarness,
+  procFacts,
+  writeRowBinding,
+  unsupportedPlatform,
+  type Child,
+  type CosBinding,
+  type ProcFacts,
+} from "./bind.js";
 
 export const COS_START = "cos.start";
 export const COS_ADOPT = "cos.adopt";
 
-/** How long a freshly started harness has to answer, and to appear under the shell. */
 const START_TIMEOUT_MS = 60_000;
-const FIND_DEADLINE_MS = 5_000;
+const FIND_DEADLINE_MS = 10_000;
 const FIND_POLL_MS = 50;
+/** How far the ancestry walk goes looking for a harness process name. */
+const MAX_ANCESTRY = 64;
 
 /** What the daemon needs to start or adopt the CoS. */
 export interface CosVerbDeps {
   runsDir: string;
   db: DatabaseSync;
   herdr: HerdrClient;
-  bindings: CosBindings;
-  /** The kernel view; a test passes its own so start ticks and the boot id are injectable. */
+  /** The kernel view; a test seam only, as for the resolver. */
   proc?: ProcFacts;
-  /** The herdr workspace id pinned as the farm's, when no binding has pinned one yet. */
-  workspaceId?: string;
   sleep?: (ms: number) => Promise<unknown>;
-  /** How long to wait for the harness to appear under the pane shell; tests set 0. */
   findMs?: number;
 }
 
 export interface Started {
-  kind: "started" | "resumed" | "live" | "adopted";
-  pane: string;
+  kind: "started" | "resumed" | "live" | "adopted" | "none";
+  pane: string | null;
   pid: number | null;
+}
+
+/** `req` plus the one field the daemon sets from the socket peer: the caller's pid. */
+export interface CosRequest extends RpcRequest {
+  caller_pid?: number | null;
 }
 
 function refuse(verb: string, message: string): RpcError {
@@ -58,162 +71,84 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Keeps the database's one open `cos` row pointing at the pane the daemon bound. */
-function pointCosRow(db: DatabaseSync, pane: string): void {
-  const moved = db.prepare("UPDATE agent SET pane_id = ? WHERE role = 'cos' AND ended_ms IS NULL").run(pane);
-  if (Number(moved.changes) > 0) return;
-  db.prepare("INSERT INTO agent (name, role, started_ms, pane_id) VALUES ('cos', 'cos', ?, ?)").run(Date.now(), pane);
+function proc(deps: CosVerbDeps): ProcFacts {
+  return deps.proc ?? procFacts();
 }
 
-/** The pane the open `cos` row points at, or null. */
-function cosRowPane(db: DatabaseSync): string | null {
-  const row = db
-    .prepare("SELECT pane_id FROM agent WHERE role = 'cos' AND ended_ms IS NULL ORDER BY id DESC LIMIT 1")
-    .get() as { pane_id: string } | undefined;
-  return typeof row?.pane_id === "string" && row.pane_id.length > 0 ? row.pane_id : null;
-}
-
-/**
- * The pane the daemon itself recorded as the CoS pane: the last binding it wrote,
- * else the open `cos` row. A caller never chooses which running process becomes
- * the CoS, so this is the only pane `cos.adopt` will bind.
- */
-function recordedPane(deps: CosVerbDeps): string | null {
-  return deps.bindings.current()?.paneId ?? cosRowPane(deps.db);
-}
-
-/** The herdr-listed agent in `pane`, or null: herdr names are display, but they do name a live agent. */
-async function listedAgent(herdr: HerdrClient, pane: string): Promise<string | null> {
+/** The farm: the workspace root `runsDir` sits under, as the kernel reports it. */
+function workspaceRoot(deps: CosVerbDeps): string {
+  const root = dirname(deps.runsDir);
   try {
-    const reply = await herdr.agentList();
-    if (!reply.ok) return null;
-    const agents = object(object(JSON.parse(reply.body)).result).agents;
-    for (const raw of Array.isArray(agents) ? agents : []) {
-      const agent = object(raw);
-      if (agent.pane_id === pane && typeof agent.name === "string" && agent.name.length > 0) return agent.name;
+    return realpathSync(root);
+  } catch {
+    return root;
+  }
+}
+
+/** Every harness name the kernel could record for an agent: the caller rule reads this. */
+function harnessNames(db: DatabaseSync): Set<string> {
+  const names = new Set<string>(NATIVE_HARNESSES);
+  try {
+    for (const row of db.prepare("SELECT name, spec FROM harness").all() as Array<{ name: string; spec: string | null }>) {
+      names.add(row.name);
+      try {
+        const spec = row.spec === null ? null : object(JSON.parse(row.spec));
+        if (typeof spec?.herdr_kind === "string") names.add(spec.herdr_kind);
+      } catch {
+        // a harness row the engine cannot parse still names itself
+      }
     }
   } catch {
-    return null;
+    // no harness table: the native names are all this engine launches
   }
-  return null;
-}
-
-/** The agent a pane hosts, from the engine's rows or herdr's list; null for a plain shell pane. */
-async function agentOnPane(deps: CosVerbDeps, pane: string): Promise<string | null> {
-  return agentRowsOn(deps.db, pane)[0]?.name ?? (await listedAgent(deps.herdr, pane));
+  return names;
 }
 
 /**
- * A caller that resolves to a pane hosting an agent may never start or adopt the
- * CoS. A caller in a plain shell pane with no agent, and a caller in no pane at
- * all, are allowed: they can at most make the daemon start or adopt the CoS pane
- * it already recorded, so they gain no identity from it. That is the remaining
- * limit of this design — with kernel facts alone a same-uid process that detaches
- * from every pane (`setsid`, `nohup … &`) cannot be told from a human shell.
+ * The caller rule (design note §1): a caller may start or adopt the CoS only when
+ * no ancestor of its process is a harness and no engine row places an agent in its
+ * pane. A process can rename its own `comm` but never an ancestor's, so this names
+ * an agent herdr has not named (a hand-launched claude with no herdr name). A
+ * caller in a plain shell pane, or in no pane, is allowed: it can at most trigger
+ * a start or an adopt that the kernel scan then decides, and gains no identity.
  */
-async function refuseCallerInAgentPane(verb: string, deps: CosVerbDeps, req: RpcRequest): Promise<void> {
+function refuseCaller(verb: string, deps: CosVerbDeps, req: CosRequest): void {
+  const harness = harnessNames(deps.db);
+  const seen = new Set<number>();
+  let pid = typeof req.caller_pid === "number" && req.caller_pid > 0 ? req.caller_pid : null;
+  while (pid !== null && !seen.has(pid) && seen.size < MAX_ANCESTRY) {
+    seen.add(pid);
+    const comm = proc(deps).comm(pid);
+    if (comm !== null && harness.has(comm.trim().split("/").pop() ?? "")) {
+      throw refuse(
+        verb,
+        `it starts or adopts the CoS, so it runs from outside every harness: pid ${pid} is '${comm.trim()}' in ` +
+          `this caller's ancestry. Run \`quaqua up\` from a plain shell`,
+      );
+    }
+    pid = proc(deps).parent(pid) ?? parentPid(pid);
+  }
   const pane = req.caller_pane;
   if (pane == null) return;
-  const holder = await agentOnPane(deps, pane);
-  if (holder === null) return;
-  throw refuse(
-    verb,
-    `it starts or adopts the CoS, so it runs from outside every agent pane: '${holder}' speaks for pane ${pane}. ` +
-      `Run \`quaqua up\` from a plain shell`,
-  );
-}
-
-/** The pane facts herdr reports for `pane`, or null when the pane is gone. */
-async function paneFactsOf(herdr: HerdrClient, pane: string): Promise<PaneFacts | null> {
-  let workspaceId: string | null = null;
-  try {
-    const reply = await herdr.paneGet(pane);
-    if (!reply.ok) return null;
-    const detail = object(object(object(JSON.parse(reply.body)).result).pane);
-    workspaceId = typeof detail.workspace_id === "string" ? detail.workspace_id : null;
-  } catch {
-    return null;
+  const holder = agentRowsOn(deps.db, pane)[0];
+  if (holder !== undefined) {
+    throw refuse(verb, `pane ${pane} holds the open agent '${holder.name}': run \`quaqua up\` from a plain shell`);
   }
-  const shell = await shellPid(herdr, pane).catch(() => null);
-  return { paneId: pane, workspaceId, shell };
 }
 
-/** The pane's shell pid, from `pane process-info`. */
-async function shellPid(herdr: HerdrClient, pane: string): Promise<number> {
+/** The pane's shell pid and foreground process group, from `pane process-info`. */
+async function paneProcess(herdr: HerdrClient, pane: string): Promise<{ shell: number; fg: number | null }> {
   let reply: Reply;
   try {
     reply = await herdr.paneProcessInfo(pane);
   } catch (err) {
     throw new Error(`herdr pane process-info ${pane}: ${message(err)}`);
   }
-  if (!reply.ok) throw new Error(`herdr pane process-info ${pane}: ${reply.body.trim()}`);
+  if (!reply.ok) throw new Error(`pane '${pane}' reports no process info: ${reply.body.trim()}`);
   const info = object(object(object(JSON.parse(reply.body)).result).process_info);
   const shell = info.shell_pid;
-  if (typeof shell !== "number" || shell <= 0) {
-    throw new Error(`pane ${pane} reports no shell pid, so the harness process under it cannot be found`);
-  }
-  return shell;
-}
-
-/** The workspace id this farm is pinned to: the binding's, else the caller-supplied pin. */
-function pinnedWorkspaceId(deps: CosVerbDeps): string | null {
-  return deps.bindings.current()?.workspaceId ?? deps.workspaceId ?? null;
-}
-
-/**
- * The pane to bind, checked against the pinned farm workspace and the engine's
- * rows. A label never decides this: `herdr workspace rename` moves a label, and
- * the workspace id the daemon pinned at the first bind is what is compared.
- */
-async function farmPane(verb: string, deps: CosVerbDeps, pane: string): Promise<PaneFacts> {
-  const facts = await paneFactsOf(deps.herdr, pane);
-  if (facts === null) throw refuse(verb, `pane '${pane}' is not a herdr pane`);
-  const pinned = pinnedWorkspaceId(deps);
-  if (facts.workspaceId === null) throw refuse(verb, `pane ${pane} is in no workspace the daemon can name`);
-  if (pinned !== null && facts.workspaceId !== pinned) {
-    throw refuse(verb, `pane ${pane} is in workspace ${facts.workspaceId}, not the farm's pinned ${pinned}`);
-  }
-  const holder = openAgentOn(deps.db, pane);
-  if (holder !== null) throw refuse(verb, `pane ${pane} holds the open agent '${holder.name}'`);
-  return facts;
-}
-
-/**
- * The harness pid: the single direct child of the pane's shell whose executable is
- * the one `up` launched. Two of them is ambiguous, none means the harness died.
- */
-async function harnessPid(deps: CosVerbDeps, pane: string, executable: string): Promise<number> {
-  const proc = deps.proc ?? deps.bindings.proc;
-  const shell = await shellPid(deps.herdr, pane);
-  const sleep = deps.sleep ?? ((ms: number) => setTimeout(ms));
-  const deadline = Date.now() + (deps.findMs ?? FIND_DEADLINE_MS);
-  let seen: Child[] = [];
-  for (;;) {
-    seen = proc.children(shell).filter((child) => child.exe.trim().split("/").pop() === executable);
-    if (seen.length === 1) return seen[0]!.pid;
-    if (seen.length > 1) {
-      throw new Error(
-        `pane ${pane} shell ${shell} started ${seen.length} '${executable}' processes (${seen
-          .map((c) => c.pid)
-          .join(", ")}); the CoS cannot be which one`,
-      );
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`pane ${pane} shell ${shell} has no '${executable}' child: the harness is not running under it`);
-    }
-    await sleep(FIND_POLL_MS);
-  }
-}
-
-/** The harness's own last words in a pane, the explanation `herdr agent start` never gives. */
-async function paneTail(herdr: HerdrClient, pane: string, lines = 12): Promise<string> {
-  try {
-    const reply = await herdr.paneRead(pane, lines);
-    if (!reply.ok) return "";
-    return reply.body.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).slice(-4).join(" | ");
-  } catch {
-    return "";
-  }
+  if (typeof shell !== "number" || shell <= 0) throw new Error(`pane ${pane} reports no shell pid`);
+  return { shell, fg: typeof info.foreground_process_group_id === "number" ? info.foreground_process_group_id : null };
 }
 
 /** The session herdr reports for the pane, as the `up` resume hint; `""` when none. */
@@ -227,106 +162,156 @@ async function paneSessionOf(herdr: HerdrClient, pane: string): Promise<string> 
   }
 }
 
-/** The binding `verifyBinding` must accept, built from the facts the daemon just read. */
-function bindingFor(
-  deps: CosVerbDeps,
-  facts: PaneFacts,
-  pid: number,
-  launch: CosLaunch,
-  agentSession: string,
-  by: string,
-): CosBinding {
-  const proc = deps.proc ?? deps.bindings.proc;
-  const bootId = proc.bootId();
-  const startTicks = proc.startTicks(pid);
-  if (bootId === null || startTicks === null) {
-    throw new Error(`pid ${pid} vanished before it could be bound`);
+/** One process the kernel scan allows to be the CoS. */
+interface Candidate {
+  pid: number;
+  pane: string;
+}
+
+/**
+ * The kernel scan (design note §1): a pid whose parent is a herdr pane's shell, whose
+ * executable passes the harness test, whose working directory is the workspace root,
+ * and whose pane holds no open non-cos engine row. Nothing herdr names a process or a
+ * pane enters this: a pane id, a token, a label or a reported session proves nothing.
+ */
+async function scan(deps: CosVerbDeps, launch: CosLaunch): Promise<{ candidates: Candidate[]; panes: Map<string, number> }> {
+  const root = workspaceRoot(deps);
+  const facts = proc(deps);
+  const panes = new Map<string, number>();
+  const candidates: Candidate[] = [];
+  let list: unknown[];
+  try {
+    const reply = await deps.herdr.paneList();
+    if (!reply.ok) throw new Error(reply.body.trim());
+    const parsed = object(object(JSON.parse(reply.body)).result).panes;
+    list = Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    throw refuse(COS_ADOPT, `herdr pane list: ${message(err)}`);
   }
-  if (facts.workspaceId === null) throw new Error(`pane ${facts.paneId} is in no workspace the daemon can name`);
-  const binding: CosBinding = {
-    paneId: facts.paneId,
-    pid,
-    startTicks,
-    bootId,
-    harness: launch.harness,
-    workspaceId: facts.workspaceId,
-    agentSession,
-    boundMs: Date.now(),
-    by,
-  };
-  // The verb and the reload run the same check, so a binding this refuses can
-  // never be one the daemon later honours.
-  const checked = verifyBinding(binding, facts, proc);
-  if (!checked.live) throw new Error(`the binding just made does not verify: ${checked.why}`);
-  return binding;
+  for (const raw of list) {
+    const pane = object(raw);
+    if (typeof pane.pane_id !== "string") continue;
+    let shell: number;
+    try {
+      shell = (await paneProcess(deps.herdr, pane.pane_id)).shell;
+    } catch {
+      continue;
+    }
+    panes.set(pane.pane_id, shell);
+    if (openAgentOn(deps.db, pane.pane_id) !== null) continue;
+    for (const child of facts.children(shell)) {
+      if (!onHarness(deps, child, launch)) continue;
+      if (facts.cwd(child.pid) !== root) continue;
+      candidates.push({ pid: child.pid, pane: pane.pane_id });
+    }
+  }
+  return { candidates, panes };
+}
+
+/** The executable test, by resolved path where that is provable (§2.4-2.5). */
+function onHarness(deps: CosVerbDeps, child: Child, launch: CosLaunch): boolean {
+  if ((child.exe.trim().split("/").pop() ?? "") !== launch.herdr_kind) return false;
+  // `claude` proves by the file it runs; `pi` proves only its kernel name.
+  return isHarness(child.pid, launch.herdr_kind, proc(deps), { byExecutable: launch.herdr_kind === "claude" });
 }
 
 function launchOf(db: DatabaseSync): CosLaunch {
   try {
     return cosLaunch(db);
   } catch (err) {
-    throw refuse(COS_START, `the CoS launch is not configured: ${message(err)}`);
+    throw refuse(COS_ADOPT, `the CoS launch is not configured: ${message(err)}`);
   }
 }
 
-/** The live binding, answered as a no-op before anything else happens. */
-async function liveBinding(deps: CosVerbDeps): Promise<Started | null> {
-  const held = deps.bindings.current();
-  if (held === null) return null;
-  const facts = await paneFactsOf(deps.herdr, held.paneId);
-  const checked = deps.bindings.verify(facts);
-  if (!checked.live || checked.binding === null) return null;
-  return { kind: "live", pane: checked.binding.paneId, pid: checked.binding.pid };
+/** The harness the replay names: the row's own record, else the configured harness. */
+function bindingOf(deps: CosVerbDeps, pane: string, pid: number, launch: CosLaunch, session: string): CosBinding {
+  const facts = proc(deps);
+  const bootId = facts.bootId();
+  const startTicks = facts.startTicks(pid);
+  if (bootId === null || startTicks === null) throw new Error(`pid ${pid} vanished before it could be bound`);
+  return { paneId: pane, pid, startTicks, bootId, harness: launch.herdr_kind, session };
 }
 
-/** Writes the binding and the `cos` row together: both land, or neither does. */
-function bindTogether(deps: CosVerbDeps, binding: CosBinding): void {
-  const previous = deps.bindings.current();
+/** Binds in one transaction: the row lands whole, or the previous binding stands. */
+function bindRow(deps: CosVerbDeps, verb: string, binding: CosBinding): void {
   deps.db.exec("BEGIN");
   try {
-    pointCosRow(deps.db, binding.paneId);
-    deps.bindings.set(binding);
+    writeRowBinding(deps.db, binding);
     deps.db.exec("COMMIT");
   } catch (err) {
     try {
       deps.db.exec("ROLLBACK");
     } catch {
-      // the transaction was already gone
+      // the transaction was already closed
     }
-    try {
-      if (previous === null) deps.bindings.clear();
-    } catch {
-      // a read-only runs dir cannot be rolled back; the row is the only casualty
-    }
-    throw err;
+    throw refuse(verb, `the binding could not be written: ${message(err)}`);
   }
 }
 
 /**
- * `cos.start {pane, resume?}`: `up` calls it instead of starting the agent itself.
- * The daemon starts the harness in the pane, finds the pid the pane shell started,
- * writes the binding and points the one open `cos` row at the pane — or stops
- * short and names exactly what it left behind.
+ * `cos.adopt {}`: binds the single harness the kernel scan allows — no pane is
+ * named by the caller, so nothing anyone names chooses the CoS. Zero candidates is
+ * `none` (up starts one); two or more is refused with every pid and pane named.
  */
-export async function startCos(deps: CosVerbDeps, req: RpcRequest): Promise<JsonValue> {
+export async function adoptCos(deps: CosVerbDeps, req: CosRequest): Promise<JsonValue> {
+  if (!proc(deps).supported) throw refuse(COS_ADOPT, unsupportedPlatform());
+  refuseCaller(COS_ADOPT, deps, req);
+  const launch = launchOf(deps.db);
+  const { candidates } = await scan(deps, launch);
+  if (candidates.length === 0) return { kind: "none", pane: null, pid: null } satisfies Started;
+  if (candidates.length > 1) {
+    throw refuse(
+      COS_ADOPT,
+      `${candidates.length} harnesses could be the CoS (${candidates
+        .map((c) => `pid ${c.pid} in pane ${c.pane}`)
+        .join(", ")}); quit all but one, then run \`quaqua up\``,
+    );
+  }
+  const only = candidates[0]!;
+  const session = await paneSessionOf(deps.herdr, only.pane);
+  bindRow(deps, COS_ADOPT, bindingOf(deps, only.pane, only.pid, launch, session));
+  return { kind: "adopted", pane: only.pane, pid: only.pid } satisfies Started;
+}
+
+/**
+ * `cos.start {pane, resume?}`: launches the harness in the pane the caller names and
+ * binds only a child that was not there before the request (design note §2). Naming
+ * a pane grants nothing: a process that already existed is never bound.
+ */
+export async function startCos(deps: CosVerbDeps, req: CosRequest): Promise<JsonValue> {
+  if (!proc(deps).supported) throw refuse(COS_START, unsupportedPlatform());
   const pane = arg(req.args as JsonValue, "pane");
   if (pane === null) throw bad(`${COS_START} needs {pane}`);
   const resume = arg(req.args as JsonValue, "resume");
-  // A live binding is never replaced: the running CoS keeps its pane and its pid,
-  // so even `up` run from the CoS pane changes nothing.
-  const held = await liveBinding(deps);
-  if (held !== null) return { ...held };
-  await refuseCallerInAgentPane(COS_START, deps, req);
-  const recorded = recordedPane(deps);
-  if (recorded !== null && recorded !== pane && (await paneFactsOf(deps.herdr, recorded)) !== null) {
+  refuseCaller(COS_START, deps, req);
+  const launch = launchOf(deps.db);
+  const { candidates } = await scan(deps, launch);
+  if (candidates.length > 0) {
     throw refuse(
       COS_START,
-      `the CoS pane the daemon recorded is ${recorded}, so a harness in ${pane} is not the CoS. ` +
-        `Quit that harness and run \`quaqua up\``,
+      `a harness is already running (${candidates.map((c) => `pid ${c.pid} in pane ${c.pane}`).join(", ")}); ` +
+        `run \`quaqua up\`, which adopts it`,
     );
   }
-  const facts = await farmPane(COS_START, deps, pane);
-  const launch = launchOf(deps.db);
+  const holder = agentRowsOn(deps.db, pane)[0];
+  if (holder !== undefined) throw refuse(COS_START, `pane ${pane} holds the open agent '${holder.name}'`);
+  const root = workspaceRoot(deps);
+  let shell: number;
+  let fg: number | null;
+  try {
+    ({ shell, fg } = await paneProcess(deps.herdr, pane));
+  } catch (err) {
+    throw refuse(COS_START, message(err));
+  }
+  if (fg !== null && fg !== shell) {
+    throw refuse(COS_START, `pane ${pane} is busy (foreground process group ${fg}, shell ${shell}): quit what runs there first`);
+  }
+  if (proc(deps).cwd(shell) !== root) {
+    throw refuse(COS_START, `pane ${pane}'s shell runs in ${proc(deps).cwd(shell) ?? "no directory"}, not the workspace root; \`cd ${root}\` in pane ${pane}`);
+  }
+  const before = new Set(proc(deps).children(shell).map((child) => child.pid));
+  const born = proc(deps).nowTicks();
+  if (born === null) throw refuse(COS_START, unsupportedPlatform());
   const driver = Registry.native().get(launch.harness);
   const resumeArgs = resume === null ? null : driver?.resumeArgs(resume) ?? null;
   const argv = [...launch.agentArgs(), ...(resumeArgs ?? [])];
@@ -336,87 +321,76 @@ export async function startCos(deps: CosVerbDeps, req: RpcRequest): Promise<Json
   } catch (err) {
     throw refuse(COS_START, `herdr agent start in pane ${pane}: ${message(err)}`);
   }
-  if (!reply.ok && reply.errorCode() === "agent_name_clash") {
-    // Any pane can hold the herdr name 'cos'. The pane is what the binding names,
-    // so type the launch into the pane's own shell instead: no name, no clash.
-    reply = await deps.herdr
-      .paneRun(pane, [launch.herdr_kind, ...argv].map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" "))
-      .catch((err: unknown) => Reply.err(`pane_run_failed: ${message(err)}`));
-  }
   if (!reply.ok && reply.errorCode() === "agent_not_ready" && driver?.trustsFolderDialog()) {
-    // The harness drew its first-run trust dialog. The daemon started it, so the
-    // daemon answers it — in the pane by id, never by the herdr agent name.
+    // The harness drew its first-run trust dialog; answer it in the pane, by id.
     await acceptTrustDialog(deps.herdr, pane);
-    reply = Reply.ok("{}");
+  } else if (!reply.ok) {
+    throw refuse(COS_START, await clashOrFailure(deps, pane, reply));
   }
-  if (!reply.ok && reply.errorCode() === "agent_name_clash") {
-    throw refuse(
-      COS_START,
-      `pane ${pane} could not start the CoS: another pane holds the herdr name '${COS_ROLE}' and \`pane run\` failed too`,
-    );
-  }
-  if (!reply.ok) {
-    const tail = await paneTail(deps.herdr, pane);
-    throw refuse(
-      COS_START,
-      `herdr agent start --kind ${launch.herdr_kind} in pane ${pane}: ${reply.body.trim()}${tail ? `: ${tail}` : ""}`,
-    );
-  }
-  let pid: number;
+  let fresh: number;
   try {
-    pid = await harnessPid(deps, pane, launch.herdr_kind);
+    fresh = await newHarness(deps, shell, before, born, launch);
   } catch (err) {
-    // The harness is running with no binding and no row: say exactly which process
-    // and which pane, so nothing is left as a mystery for the next `up`.
-    const shell = await shellPid(deps.herdr, pane).catch(() => null);
-    const leftovers = shell === null ? [] : (deps.proc ?? deps.bindings.proc).children(shell);
-    const tail = await paneTail(deps.herdr, pane);
-    throw refuse(
-      COS_START,
-      `${message(err)}. The daemon started a '${launch.herdr_kind}' harness in pane ${pane}` +
-        (leftovers.length === 0
-          ? "; it has already exited"
-          : `; pid ${leftovers.map((c) => c.pid).join(", ")} is still running there and is bound to nothing — quit it in pane ${pane} and run \`quaqua up\``) +
-        (tail ? `: ${tail}` : ""),
-    );
+    throw refuse(COS_START, `${message(err)}. The daemon launched a '${launch.herdr_kind}' in pane ${pane}; it is bound to nothing — quit it there and run \`quaqua up\``);
   }
-  const agentSession = await paneSessionOf(deps.herdr, pane);
-  bindTogether(deps, bindingFor(deps, facts, pid, launch, agentSession, COS_START));
-  return { kind: resumeArgs === null ? "started" : "resumed", pane, pid } satisfies Started;
+  const session = await paneSessionOf(deps.herdr, pane);
+  bindRow(deps, COS_START, bindingOf(deps, pane, fresh, launch, session));
+  return { kind: resumeArgs === null ? "started" : "resumed", pane, pid: fresh } satisfies Started;
+}
+
+/** The refusal a failed launch gets: a squatted herdr name names its holder. */
+async function clashOrFailure(deps: CosVerbDeps, pane: string, reply: Reply): Promise<string> {
+  if (reply.errorCode() === "agent_name_clash") {
+    let holder = "";
+    try {
+      const list = await deps.herdr.agentList();
+      const agents = object(object(JSON.parse(list.body)).result).agents;
+      for (const raw of Array.isArray(agents) ? agents : []) {
+        const agent = object(raw);
+        if (agent.name === COS_ROLE) holder = typeof agent.pane_id === "string" ? agent.pane_id : "another pane";
+      }
+    } catch {
+      // an unreadable list names no holder, but nothing was launched
+    }
+    return `pane ${holder || "another pane"} holds the herdr name '${COS_ROLE}'; quit it there, then run \`quaqua up\`. Nothing was launched in pane ${pane}`;
+  }
+  let tail = "";
+  try {
+    const read = await deps.herdr.paneRead(pane, 12);
+    if (read.ok) tail = read.body.split(/\r?\n/u).map((l) => l.trim()).filter(Boolean).slice(-4).join(" | ");
+  } catch {
+    // no pane words to add
+  }
+  return `herdr agent start --kind in pane ${pane} failed: ${reply.body.trim()}${tail ? `: ${tail}` : ""}`;
 }
 
 /**
- * `cos.adopt {pane}`: the pane the daemon already recorded as the CoS pane hosts a
- * live harness and no binding verifies (after a herdr restart, a hand relaunch, a
- * reboot or an install over an old-format record). Any other pane is refused: a
- * caller never chooses which already-running process becomes the CoS.
+ * The one child the launch added: absent from the pre-launch snapshot, born after the
+ * request, and passing the harness test (design note §2.3). Two or more is refused.
  */
-export async function adoptCos(deps: CosVerbDeps, req: RpcRequest): Promise<JsonValue> {
-  const pane = arg(req.args as JsonValue, "pane");
-  if (pane === null) throw bad(`${COS_ADOPT} needs {pane}`);
-  const held = await liveBinding(deps);
-  if (held !== null) return { ...held };
-  await refuseCallerInAgentPane(COS_ADOPT, deps, req);
-  const recorded = recordedPane(deps);
-  if (recorded === null) {
-    throw refuse(COS_ADOPT, `the daemon recorded no CoS pane yet, so there is nothing to adopt; run \`quaqua up\` to start one`);
+async function newHarness(
+  deps: CosVerbDeps,
+  shell: number,
+  before: Set<number>,
+  born: number,
+  launch: CosLaunch,
+): Promise<number> {
+  const sleep = deps.sleep ?? ((ms: number) => setTimeout(ms));
+  const deadline = Date.now() + (deps.findMs ?? FIND_DEADLINE_MS);
+  let seen: Child[] = [];
+  for (;;) {
+    seen = proc(deps)
+      .children(shell)
+      .filter((child) => !before.has(child.pid))
+      .filter((child) => (proc(deps).startTicks(child.pid) ?? -1) >= born - 1)
+      .filter((child) => onHarness(deps, child, launch));
+    if (seen.length === 1) return seen[0]!.pid;
+    if (seen.length > 1) {
+      throw new Error(`the launch left ${seen.length} new '${launch.herdr_kind}' processes under shell ${shell} (${seen.map((c) => c.pid).join(", ")})`);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(`no new '${launch.herdr_kind}' process appeared under shell ${shell}`);
+    }
+    await sleep(FIND_POLL_MS);
   }
-  if (recorded !== pane) {
-    throw refuse(
-      COS_ADOPT,
-      `the CoS pane the daemon recorded is ${recorded}, so the harness in ${pane} is not the CoS. ` +
-        `Quit it and run \`quaqua up\``,
-    );
-  }
-  const facts = await farmPane(COS_ADOPT, deps, pane);
-  const launch = launchOf(deps.db);
-  let pid: number;
-  try {
-    pid = await harnessPid(deps, pane, launch.herdr_kind);
-  } catch (err) {
-    throw refuse(COS_ADOPT, `${message(err)}; run \`quaqua up\` to start the CoS there`);
-  }
-  const agentSession = await paneSessionOf(deps.herdr, pane);
-  bindTogether(deps, bindingFor(deps, facts, pid, launch, agentSession, COS_ADOPT));
-  return { kind: "adopted", pane, pid } satisfies Started;
 }

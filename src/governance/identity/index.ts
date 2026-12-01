@@ -7,7 +7,7 @@ import { DB_FILE } from "../../core/db/path.js";
 import { CliHerdr, type HerdrClient, type Reply } from "../../orchestration/herdr/index.js";
 import type { JsonValue, RpcRequest } from "../../core/rpc/index.js";
 import type { FullDaemonCtx } from "../../daemon/types.js";
-import { CosBindings, HerdrPeers, loadCosIdentity, paneAgentSession } from "./peer.js";
+import { HerdrPeers, loadCosIdentity, paneAgentSession } from "./peer.js";
 import { adoptCos, COS_ADOPT, COS_START, startCos } from "./verbs.js";
 
 export * from "./peer.js";
@@ -322,14 +322,13 @@ export const INSTALL: Install = (registry: Registry, daemon?: DaemonHost): void 
   if (peerDaemon?.requirePeer && peerDaemon.herdr && peerDaemon.runsDir) {
     const herdr = peerDaemon.herdr();
     const runsDir = peerDaemon.runsDir();
-    // One binding for the daemon's life: `cos.start`/`cos.adopt` move it and the
-    // resolver sees the move; the file is read once, here, when the daemon starts.
-    const bindings = new CosBindings(runsDir);
-    peerDaemon.requirePeer(new HerdrPeers(herdr, runsDir, undefined, undefined, bindings));
+    // The binding lives on the open `cos` row: no file, no in-memory copy, so the
+    // resolver and the verbs read the same one row the daemon writes.
+    peerDaemon.requirePeer(new HerdrPeers(herdr, runsDir));
     // The daemon hands its verbs a FullDaemonCtx; the contract only knows DaemonCtx.
     const verb = (run: typeof startCos) => (ctx: unknown, req: RpcRequest) => {
       const full = ctx as FullDaemonCtx;
-      return run({ runsDir: full.runsDir, db: full.db, herdr: full.herdr, bindings }, req);
+      return run({ runsDir: full.runsDir, db: full.db, herdr: full.herdr }, req);
     };
     peerDaemon.registerVerb(COS_START, verb(startCos));
     peerDaemon.registerVerb(COS_ADOPT, verb(adoptCos));

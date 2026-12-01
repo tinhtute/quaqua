@@ -1,54 +1,35 @@
 import fs from "node:fs";
-import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "bun:test";
-import {
-  FOREIGN_UID,
-  PRINCIPAL,
-  UNMAPPED_PEER,
-} from "../src/core/contracts/index.js";
+import { FOREIGN_UID, PRINCIPAL, UNMAPPED_PEER } from "../src/core/contracts/index.js";
+import type { PeerResolver } from "../src/core/contracts/index.js";
 import { openDb } from "../src/core/db/index.js";
 import { DB_FILE } from "../src/core/db/path.js";
 import { FakeHerdr } from "../src/orchestration/herdr/index.js";
 import {
-  adoptCos,
-  CosBindings,
-  cosLabelIn,
   COS_ADOPT,
   COS_START,
+  cosLabelIn,
   DEFAULT_COS_LABEL,
   farmOf,
   heal,
   HerdrPaneOps,
+  INSTALL as installIdentity,
   isEligibleWorkspace,
   loadCosIdentity,
   registerProcFacts,
   retagCos,
-  startCos,
-  type CosBinding,
+  whichExecutable,
   type PaneOps,
 } from "../src/governance/identity/index.js";
-import {
-  ancestry,
-  getSocketFd,
-  HerdrPeers,
-  OsPeerCredProvider,
-  ownUid,
-  StaticPeerCredProvider,
-} from "../src/governance/identity/peer.js";
+import { ancestry, getSocketFd, HerdrPeers, ownUid, readOsPeerCred } from "../src/governance/identity/peer.js";
 import { CALLER_LOOKUP_VERB, registerCallerVerb } from "../src/daemon/caller.js";
-import { RpcError, type JsonValue } from "../src/core/rpc/index.js";
+import type { JsonValue } from "../src/core/rpc/index.js";
 import { TestWorkspace } from "./testkit/index.js";
 
 class FakePaneOps implements PaneOps {
   panes = new Map<string, Record<string, JsonValue>>();
-  reports: Array<{
-    pane: string;
-    source: string;
-    tokens: Array<[string, string]>;
-    displayAgent: string | null;
-  }> = [];
+  reports: Array<{ pane: string; source: string; tokens: Array<[string, string]>; displayAgent: string | null }> = [];
 
   async paneGet(pane: string): Promise<JsonValue> {
     const p = this.panes.get(pane);
@@ -62,61 +43,62 @@ class FakePaneOps implements PaneOps {
     tokens: ReadonlyArray<readonly [string, string]>,
     displayAgent: string | null,
   ): Promise<void> {
-    this.reports.push({
-      pane,
-      source,
-      tokens: tokens.map(([k, v]) => [k, v]),
-      displayAgent,
-    });
+    this.reports.push({ pane, source, tokens: tokens.map(([k, v]) => [k, v]), displayAgent });
     const cur = this.panes.get(pane) ?? {};
-    const existingTokens =
-      cur.tokens && typeof cur.tokens === "object" && !Array.isArray(cur.tokens)
-        ? { ...(cur.tokens as Record<string, JsonValue>) }
-        : {};
-    for (const [k, v] of tokens) {
-      existingTokens[k] = v;
-    }
-    this.panes.set(pane, {
-      ...cur,
-      tokens: existingTokens,
-      display_agent: displayAgent,
-    });
+    const existing = cur.tokens && typeof cur.tokens === "object" && !Array.isArray(cur.tokens)
+      ? { ...(cur.tokens as Record<string, JsonValue>) }
+      : {};
+    for (const [k, v] of tokens) existing[k] = v;
+    this.panes.set(pane, { ...cur, tokens: existing, display_agent: displayAgent });
   }
 }
 
-
-/** The binding `cos.start`/`cos.adopt` write: pane, pid, start ticks, boot id, harness. */
-function bindCos(
-  herdr: FakeHerdr,
-  ws: TestWorkspace,
-  pane: string,
-  pid: number,
-  opts: Partial<CosBinding> = {},
-): CosBindings {
-  const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
-  bindings.set({
-    paneId: pane,
-    pid,
-    startTicks: 1000 + pid,
-    bootId: "boot-fake",
-    harness: "claude",
-    workspaceId: "w1",
-    agentSession: "",
-    boundMs: 1,
-    by: COS_START,
-    ...opts,
-  });
-  return bindings;
+/** One open `agent` row as the daemon's spawn writes it. */
+function seedAgentRow(runsDir: string, name: string, role: string, pane: string): void {
+  const db = openDb(path.join(runsDir, DB_FILE));
+  try {
+    db.prepare("INSERT INTO agent (name, role, started_ms, pane_id) VALUES (?, ?, ?, ?)").run(name, role, Date.now(), pane);
+  } finally {
+    db.close();
+  }
 }
 
-/** What the daemon keeps: pane -> shell pid, and the ancestry map a test gives the resolver. */
-function ancestryOf(pairs: Array<[number, number]>): (pid: number) => number | null {
-  const parents = new Map<number, number>(pairs);
-  return (pid) => parents.get(pid) ?? null;
+function callerAnswer(caller: string, pane: string | null): Record<string, unknown> {
+  let handler: ((ctx: unknown, req: unknown) => unknown) | null = null;
+  registerCallerVerb({ registerVerb: (_name: string, h: never) => { handler = h; } } as never);
+  if (!handler) throw new Error("caller.lookup was not registered");
+  return handler({}, { verb: CALLER_LOOKUP_VERB, caller, caller_pane: pane }) as Record<string, unknown>;
 }
 
-function verbDeps(herdr: FakeHerdr, ws: TestWorkspace, bindings: CosBindings, workspaceId = "w1") {
-  const db = openDb(path.join(ws.runsDir(), DB_FILE));
+/**
+ * The daemon's real wiring: the same `INSTALL` the daemon runs, with a fake herdr
+ * and the fake kernel below. Nothing here is a test-only parameter of production
+ * code — the verbs are the ones `registerVerb` got, and the resolver is the one
+ * `requirePeer` got, with the registered `/proc` seam every daemon uses.
+ */
+function boot(runsDir: string, herdr: FakeHerdr) {
+  const verbs = new Map<string, (ctx: unknown, req: unknown) => unknown>();
+  let resolver: PeerResolver | null = null;
+  installIdentity({ register: () => {}, } as never, {
+    requirePeer: (peers: PeerResolver) => { resolver = peers; },
+    herdr: () => herdr,
+    runsDir: () => runsDir,
+    registerVerb: (name: string, handler: never) => { verbs.set(name, handler as never); },
+    registerKind: () => {},
+    enableService: () => {},
+    serve: async () => {},
+  } as never);
+  const db = openDb(path.join(runsDir, DB_FILE));
+  const call = (verb: string, req: Record<string, unknown>) => {
+    const handler = verbs.get(verb);
+    if (!handler) throw new Error(`no verb ${verb}`);
+    return Promise.resolve(handler({ runsDir, db, herdr }, req) as JsonValue);
+  };
+  return { resolver: () => resolver!, call, db };
+}
+
+/** What the daemon configures for the CoS: harness claude, model and effort. */
+function seedLaunch(db: ReturnType<typeof openDb>): void {
   for (const [key, value] of [
     ["roles.cos.harness", "claude"],
     ["roles.cos.model", "opus.4"],
@@ -124,89 +106,68 @@ function verbDeps(herdr: FakeHerdr, ws: TestWorkspace, bindings: CosBindings, wo
   ] as const) {
     db.prepare("INSERT INTO setting (key, value_json) VALUES (?, ?) ON CONFLICT(key) DO NOTHING").run(key, JSON.stringify(value));
   }
+}
+
+/** A workspace, a fake herdr rooted there, the fake kernel, and the daemon wiring. */
+function farm(name: string) {
+  const ws = new TestWorkspace(name);
+  const herdr = new FakeHerdr();
+  herdr.setWorkspaceRoot(ws.root);
+  // A `claude` the PATH resolves, so the executable test has a file to compare.
+  const bin = path.join(ws.root, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const path0 = process.env.PATH;
+  process.env.PATH = `${bin}:${path0 ?? ""}`;
+  registerProcFacts(herdr.procFacts());
+  const peers = boot(ws.runsDir(), herdr);
+  seedLaunch(peers.db);
   return {
-    runsDir: ws.runsDir(),
-    db,
+    ws,
     herdr,
-    bindings,
-    proc: herdr.procFacts(),
-    workspaceId,
-    sleep: () => Promise.resolve(),
+    call: peers.call,
+    resolver: peers.resolver,
+    db: peers.db,
+    /** A pane whose shell runs in the workspace root, with its shell pid. */
+    pane(tab: string, shell: number, children: Array<{ pid: number; exe: string }> = []): string {
+      const id = herdr.seedPane(tab);
+      herdr.setPaneProcesses(id, shell, children);
+      return id;
+    },
+    close(): void {
+      process.env.PATH = path0;
+      registerProcFacts(null);
+      peers.db.close();
+      ws.cleanup();
+    },
   };
 }
 
-/** A caller outside every pane, which is what `quaqua up` is. */
-function upReq(pane: string, resume?: string): never {
-  return { verb: COS_START, caller: PRINCIPAL, caller_pane: null, args: { pane, resume } } as never;
-}
-
-/** One open `agent` row as the daemon's spawn writes it. */
-function seedAgentRow(
-  runsDir: string,
-  name: string,
-  role: string,
-  pane: string,
-  ended = false,
-): void {
-  const db = openDb(path.join(runsDir, DB_FILE));
-  try {
-    db.prepare(
-      "INSERT INTO agent (name, role, started_ms, pane_id, ended_ms) VALUES (?, ?, ?, ?, ?)",
-    ).run(name, role, Date.now(), pane, ended ? Date.now() : null);
-  } finally {
-    db.close();
-  }
-}
-
-/** What the daemon answers to `caller.lookup` for an identified caller. */
-function callerAnswer(caller: string, pane: string | null): Record<string, unknown> {
-  let handler: ((ctx: unknown, req: unknown) => unknown) | null = null;
-  registerCallerVerb({
-    registerVerb: (_name: string, h: never) => {
-      handler = h;
-    },
-  } as never);
-  if (!handler) throw new Error("caller.lookup was not registered");
-  return handler({}, { verb: CALLER_LOOKUP_VERB, caller, caller_pane: pane }) as Record<
-    string,
-    unknown
-  >;
+/** A caller outside every pane, as `quaqua up` is. */
+function upCall(verb: string, args: Record<string, string> = {}, callerPid = 4242): Record<string, unknown> {
+  return { verb, caller: PRINCIPAL, caller_pane: null, caller_pid: callerPid, args };
 }
 
 describe("identity/peer", () => {
   it("ancestry walks parents and stops at init or cycle", () => {
-    const parents = new Map<number, number>([
-      [100, 50],
-      [50, 20],
-      [20, 1],
-    ]);
+    const parents = new Map<number, number>([[100, 50], [50, 20], [20, 1]]);
     expect(ancestry(100, (p) => parents.get(p) ?? null)).toEqual([100, 50, 20]);
-
-    const cycle = new Map<number, number>([
-      [10, 20],
-      [20, 10],
-    ]);
+    const cycle = new Map<number, number>([[10, 20], [20, 10]]);
     expect(ancestry(10, (p) => cycle.get(p) ?? null)).toEqual([10, 20]);
-  });
-
-  it("StaticPeerCredProvider returns fixed credentials", () => {
-    const prov = new StaticPeerCredProvider({ pid: 42, uid: 1000 });
-    expect(prov.getPeerCred(7)).toEqual({ pid: 42, uid: 1000 });
   });
 
   it("reads a real socket peer through the kernel, naming the caller and not us", async () => {
     if (process.platform !== "linux" && process.platform !== "darwin") return;
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qq-peercred-"));
+    const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "qq-peercred-"));
     const sock = path.join(dir, "peer.sock");
-    const provider = new OsPeerCredProvider();
     let child: ReturnType<typeof Bun.spawn> | null = null;
     try {
-      const cred = await new Promise<{ pid: number; uid: number; gid?: number }>((resolve, reject) => {
-        const server = net.createServer((conn) => {
+      const cred = await new Promise<{ pid: number; uid: number }>((resolve, reject) => {
+        const server = require("node:net").createServer((conn: import("node:net").Socket) => {
           try {
             const fd = getSocketFd(conn);
             if (fd === null) throw new Error("no socket file descriptor on the accepted connection");
-            resolve(provider.getPeerCred(fd));
+            resolve(readOsPeerCred(fd));
           } catch (err) {
             reject(err);
           } finally {
@@ -216,18 +177,12 @@ describe("identity/peer", () => {
         });
         server.once("error", reject);
         server.listen(sock, () => {
-          // A separate process so the pid read is the peer's, never this one's.
-          child = Bun.spawn([
-            process.execPath,
-            "-e",
-            `require("net").connect(${JSON.stringify(sock)}).on("error", () => process.exit(1))`,
-          ]);
+          child = Bun.spawn([process.execPath, "-e", `require("net").connect(${JSON.stringify(sock)}).on("error", () => process.exit(1))`]);
         });
       });
       expect(child).not.toBeNull();
       expect(cred.pid).toBe(child!.pid);
       expect(cred.uid).toBe(ownUid());
-      if (process.platform === "linux") expect(cred.gid).toBe(process.getgid!());
     } finally {
       child?.kill();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -237,371 +192,360 @@ describe("identity/peer", () => {
   it("refuses foreign UID with foreign_uid", async () => {
     const herdr = new FakeHerdr();
     const peers = new HerdrPeers(herdr, null, () => null, 1000);
-    await expect(peers.resolvePane({ pid: 123, uid: 1001 })).rejects.toMatchObject({
-      code: FOREIGN_UID,
-    });
+    await expect(peers.resolvePane({ pid: 123, uid: 1001 })).rejects.toMatchObject({ code: FOREIGN_UID });
   });
 
-  it("names the CoS from the bound pid, whose start ticks and boot id the daemon checks", async () => {
-    const ws = new TestWorkspace("peer-bound-cos");
+  it("names a worker from its engine row and never from a herdr name, token or session", async () => {
+    const f = farm("peer-worker");
     try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("main");
-      herdr.setPaneProcesses(pane, 500, [{ pid: 950, exe: "claude" }]);
-      await herdr.agentStart("cos", "claude", pane, 5_000);
-
-      // Caller 501 runs inside harness 950, which pane 500's shell started.
-      const peers = new HerdrPeers(
-        herdr,
-        ws.runsDir(),
-        ancestryOf([[501, 950], [950, 500], [500, 1]]),
-        ownUid(),
-        bindCos(herdr, ws, pane, 950),
-      );
-      expect(await peers.resolvePane({ pid: 501, uid: ownUid() })).toEqual({ caller: "cos", pane });
-      expect(callerAnswer("cos", pane)).toEqual({ caller: "cos", cos: true });
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  it("follows the CoS to the pane the daemon bound after a relaunch", async () => {
-    const ws = new TestWorkspace("peer-cos-relaunch");
-    try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const first = herdr.seedPane("main");
-      herdr.setPaneProcesses(first, 500, [{ pid: 950, exe: "claude" }]);
-      await herdr.agentStart("cos", "claude", first, 5_000);
-      const bindings = bindCos(herdr, ws, first, 950);
-      expect(
-        await new HerdrPeers(herdr, ws.runsDir(), ancestryOf([[501, 950], [950, 500], [500, 1]]), ownUid(), bindings)
-          .resolvePane({ pid: 501, uid: ownUid() }),
-      ).toEqual({ caller: "cos", pane: first });
-
-      // `up` starts a new CoS in another pane and the daemon rebinds there.
-      await herdr.paneClose(first);
-      const second = herdr.seedPane("main");
-      herdr.setPaneProcesses(second, 510, [{ pid: 960, exe: "claude" }]);
-      await herdr.agentStart("cos", "claude", second, 5_000);
-      bindings.set({
-        paneId: second, pid: 960, startTicks: 1960, bootId: "boot-fake", harness: "claude",
-        workspaceId: "w1", agentSession: "sess:cos", boundMs: 2, by: COS_ADOPT,
-      });
-
-      expect(
-        await new HerdrPeers(herdr, ws.runsDir(), ancestryOf([[511, 960], [960, 510], [510, 1]]), ownUid(), bindings)
-          .resolvePane({ pid: 511, uid: ownUid() }),
-      ).toEqual({ caller: "cos", pane: second });
-      // The old pane's caller, if a pid were reused there, is not the CoS.
-      expect(
-        await new HerdrPeers(herdr, ws.runsDir(), ancestryOf([[501, 950], [950, 500], [500, 1]]), ownUid(), bindings)
-          .resolvePane({ pid: 501, uid: ownUid() }),
-      ).toEqual({ caller: PRINCIPAL, pane: null });
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  it("names a worker from its engine row when herdr renames its agent to cos", async () => {
-    const ws = new TestWorkspace("peer-rename-cos");
-    try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("work", undefined, [["grid_role", "worker"]]);
-      herdr.setPanePids(pane, 600);
-      await herdr.agentStart("w1", "claude", pane, 5_000);
-      seedAgentRow(ws.runsDir(), "w1", "peer", pane);
-
-      // herdr renames any pane's agent to any name and returns 0.
-      expect((await herdr.agentRename("w1", "cos")).ok).toBe(true);
-
-      const peers = new HerdrPeers(
-        herdr,
-        ws.runsDir(),
-        (p) => (p === 601 ? 600 : null),
-        ownUid(),
-      );
-      const resolved = await peers.resolvePane({ pid: 601, uid: ownUid() });
+      const pane = f.pane("work", 600, [{ pid: 610, exe: "claude" }]);
+      await f.herdr.agentStart("w1", "claude", pane, 5_000);
+      seedAgentRow(f.ws.runsDir(), "w1", "peer", pane);
+      f.herdr.link(610, 611);
+      // Any pane may rename an agent, write a token and report a session.
+      expect((await f.herdr.agentRename("w1", "cos")).ok).toBe(true);
+      await f.herdr.paneReportMetadata(pane, "anyone", [["grid_role", "cos"]], "CoS");
+      const resolved = await f.resolver().resolvePane({ pid: 611, uid: ownUid() });
       expect(resolved).toEqual({ caller: "w1", pane });
       expect(callerAnswer(resolved.caller, resolved.pane)).toEqual({ caller: "w1", cos: false });
-
-      const db = openDb(path.join(ws.runsDir(), DB_FILE));
-      try {
-        const cos = db.prepare("SELECT COUNT(*) AS n FROM agent WHERE role = 'cos'").get() as {
-          n: number;
-        };
-        expect(cos.n).toBe(0);
-      } finally {
-        db.close();
-      }
     } finally {
-      ws.cleanup();
+      f.close();
     }
   });
 
-  it("keeps a worker its own name when it renames itself to a live Lead", async () => {
-    const ws = new TestWorkspace("peer-rename-lead");
+  it("reports the matched pane for an unplaced caller and refuses it as an agent", async () => {
+    const f = farm("peer-plain");
     try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const leadPane = herdr.seedPane("lead", undefined, [["grid_role", "lead"]]);
-      herdr.setPanePids(leadPane, 700);
-      await herdr.agentStart("lead-alpha", "claude", leadPane, 5_000);
-      seedAgentRow(ws.runsDir(), "lead-alpha", "lead", leadPane);
-
-      const workerPane = herdr.seedPane("work", undefined, [["grid_role", "worker"]]);
-      herdr.setPanePids(workerPane, 800);
-      await herdr.agentStart("w1", "claude", workerPane, 5_000);
-      seedAgentRow(ws.runsDir(), "w1", "peer", workerPane);
-
-      expect((await herdr.agentRename("w1", "lead-alpha")).ok).toBe(true);
-
-      const parents = new Map<number, number>([[701, 700], [801, 800]]);
-      const peers = new HerdrPeers(
-        herdr,
-        ws.runsDir(),
-        (p) => parents.get(p) ?? null,
-        ownUid(),
-      );
-      expect(await peers.resolvePane({ pid: 801, uid: ownUid() })).toEqual({
-        caller: "w1",
-        pane: workerPane,
-      });
-      expect(await peers.resolvePane({ pid: 701, uid: ownUid() })).toEqual({
-        caller: "lead-alpha",
-        pane: leadPane,
-      });
+      const pane = f.pane("plain", 500);
+      f.herdr.link(500, 501);
+      expect(await f.resolver().resolvePane({ pid: 501, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
+      expect(await f.resolver().resolvePane({ pid: 999, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane: null });
+      await expect(f.resolver().resolve({ pid: 501, uid: ownUid() })).rejects.toMatchObject({ code: UNMAPPED_PEER });
     } finally {
-      ws.cleanup();
+      f.close();
     }
   });
 
-  it("keeps a worker its own name when it renames itself to another live worker", async () => {
-    const ws = new TestWorkspace("peer-rename-worker");
+  it("writes nothing while it resolves", async () => {
+    const f = farm("peer-readonly");
     try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const one = herdr.seedPane("work", undefined, [["grid_role", "worker"]]);
-      herdr.setPanePids(one, 600);
-      await herdr.agentStart("w1", "claude", one, 5_000);
-      seedAgentRow(ws.runsDir(), "w1", "peer", one);
-
-      const two = herdr.seedPane("work");
-      herdr.setPanePids(two, 800);
-      await herdr.agentStart("w2", "claude", two, 5_000);
-      seedAgentRow(ws.runsDir(), "w2", "peer", two);
-
-      expect((await herdr.agentRename("w2", "w1")).ok).toBe(true);
-
-      const parents = new Map<number, number>([[801, 800]]);
-      const peers = new HerdrPeers(
-        herdr,
-        ws.runsDir(),
-        (p) => parents.get(p) ?? null,
-        ownUid(),
-      );
-      expect(await peers.resolvePane({ pid: 801, uid: ownUid() })).toEqual({
-        caller: "w2",
-        pane: two,
-      });
+      const pane = f.pane("plain", 500);
+      f.herdr.link(500, 501);
+      const before = fs.readdirSync(f.ws.runsDir()).sort();
+      await f.resolver().resolvePane({ pid: 501, uid: ownUid() });
+      expect(fs.readdirSync(f.ws.runsDir()).sort()).toEqual(before);
+      expect(f.db.prepare("SELECT COUNT(*) AS n FROM agent").get()).toEqual({ n: 0 });
+      expect(f.db.prepare("PRAGMA user_version").get()).toEqual({ user_version: 12 });
+      expect(pane.length).toBeGreaterThan(0);
     } finally {
-      ws.cleanup();
+      f.close();
     }
   });
+});
 
-  it("never takes a pane token or display_agent for the CoS", async () => {
-    const ws = new TestWorkspace("peer-token-spoof");
+describe("identity/cos verbs: the caller rule", () => {
+  it("refuses a caller whose ancestor is a harness, and a caller in a pane with an engine row", async () => {
+    const f = farm("cos-caller");
     try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("work", undefined, [["grid_role", "worker"]]);
-      herdr.setPanePids(pane, 600);
-      await herdr.agentStart("w1", "claude", pane, 5_000);
-      seedAgentRow(ws.runsDir(), "w1", "peer", pane);
-
-      // `herdr pane report-metadata PANE --source <any> --token grid_role=cos`
-      // works from any pane on any pane; the answer must not change.
-      await herdr.paneReportMetadata(
-        pane,
-        "anyone",
-        [
-          ["grid_role", "cos"],
-          ["grid_owner", "cos"],
-          ["grid_farm", "farm"],
-        ],
-        "CoS label",
-      );
-
-      const peers = new HerdrPeers(
-        herdr,
-        ws.runsDir(),
-        (p) => (p === 601 ? 600 : null),
-        ownUid(),
-      );
-      const resolved = await peers.resolvePane({ pid: 601, uid: ownUid() });
-      expect(resolved).toEqual({ caller: "w1", pane });
-      expect(callerAnswer(resolved.caller, resolved.pane)).toEqual({ caller: "w1", cos: false });
-
-      // A pane hosting no engine-placed agent is the Principal — reported with the
-      // pane it matched, never with the cos tag it carries.
-      const plain = herdr.seedPane(
-        "main",
-        undefined,
-        [
-          ["grid_role", "cos"],
-          ["grid_owner", "cos"],
-        ],
-      );
-      herdr.setPanePids(plain, 900);
-      expect(
-        await new HerdrPeers(
-          herdr,
-          ws.runsDir(),
-          (p) => (p === 901 ? 900 : null),
-          ownUid(),
-        ).resolvePane({ pid: 901, uid: ownUid() }),
-      ).toEqual({ caller: PRINCIPAL, pane: plain });
+      const holder = f.pane("work", 600, [{ pid: 610, exe: "claude" }]);
+      await f.herdr.agentStart("w1", "claude", holder, 5_000);
+      seedAgentRow(f.ws.runsDir(), "w1", "peer", holder);
+      // The caller is the harness itself: an ancestor comm names it.
+      f.herdr.link(500, 610);
+      await expect(f.call(COS_ADOPT, upCall(COS_ADOPT, {}, 610))).rejects.toMatchObject({
+        message: expect.stringContaining("is 'claude' in this caller's ancestry"),
+      });
+      // The caller is in a pane the engine placed an agent in.
+      await expect(
+        f.call(COS_ADOPT, { verb: COS_ADOPT, caller: "w1", caller_pane: holder, caller_pid: 700, args: {} }),
+      ).rejects.toMatchObject({ message: expect.stringContaining("holds the open agent 'w1'") });
+      // A caller in a plain shell pane, or in no pane, is allowed.
+      const plain = f.pane("plain", 800);
+      expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}, 801))).toEqual({ kind: "none", pane: null, pid: null });
+      expect(plain.length).toBeGreaterThan(0);
     } finally {
-      ws.cleanup();
+      f.close();
     }
   });
+});
 
-  it("is the Principal after a reboot, a reused pid, a clear-less session change or a hand relaunch", async () => {
-    const ws = new TestWorkspace("peer-binding-checks");
+describe("identity/cos verbs: adopt (no pane argument)", () => {
+  it("binds the single harness the kernel scan allows, and none when there is none", async () => {
+    const f = farm("cos-adopt");
     try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("main");
-      herdr.setPaneProcesses(pane, 500, [{ pid: 950, exe: "claude" }]);
-      await herdr.agentStart("cos", "claude", pane, 5_000);
-      const parents = ancestryOf([[501, 950], [950, 500], [500, 1]]);
-      const resolveWith = (bindings: CosBindings) =>
-        new HerdrPeers(herdr, ws.runsDir(), parents, ownUid(), bindings)
-          .resolvePane({ pid: 501, uid: ownUid() });
-
-      // A /clear keeps the pid and its start ticks and only changes the session.
-      herdr.setPaneSession(pane, "sess:after-clear");
-      const cleared = bindCos(herdr, ws, pane, 950, { agentSession: "sess:before-clear" });
-      expect(await resolveWith(cleared)).toEqual({ caller: "cos", pane });
-
-      // Another boot: the file's boot id no longer matches, so nothing is proven.
-      expect(await resolveWith(bindCos(herdr, ws, pane, 950, { bootId: "boot-other" }))).toEqual({
-        caller: PRINCIPAL, pane,
-      });
-      // A pid the kernel handed to another process: same number, other ticks.
-      expect(await resolveWith(bindCos(herdr, ws, pane, 950, { startTicks: 1 }))).toEqual({
-        caller: PRINCIPAL, pane,
-      });
-      // A hand relaunch: the old pid is gone, the new harness was never bound.
-      herdr.setPaneProcesses(pane, 500, [{ pid: 960, exe: "claude" }]);
-      expect(await resolveWith(bindCos(herdr, ws, pane, 950))).toEqual({ caller: PRINCIPAL, pane });
-      // The pane's shell is not in the caller's ancestry: still not the CoS.
-      expect(
-        await new HerdrPeers(herdr, ws.runsDir(), ancestryOf([[501, 960]]), ownUid(),
-          bindCos(herdr, ws, pane, 960)).resolvePane({ pid: 501, uid: ownUid() }),
-      ).toEqual({ caller: PRINCIPAL, pane: null });
+      const pane = f.pane("main", 500);
+      f.herdr.setProc(500, { comm: "zsh" });
+      expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
+      // A hand relaunch: the pane shell forked claude, running in the workspace root.
+      f.herdr.advanceTicks();
+      await f.herdr.agentStart("cos", "claude", pane, 5_000);
+      f.herdr.setProc(901, { cwd: f.ws.root });
+      const adopted = await f.call(COS_ADOPT, upCall(COS_ADOPT, {}));
+      expect(adopted).toMatchObject({ kind: "adopted", pane, pid: 901 });
+      // The row names the CoS, and the caller inside the harness is now cos.
+      expect(loadCosIdentity(f.ws.runsDir())).toEqual({ agentSession: "sess:cos", paneId: pane });
+      f.herdr.link(901, 950);
+      expect(await f.resolver().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: "cos", pane });
     } finally {
-      ws.cleanup();
+      f.close();
     }
   });
 
-  it("maps an agent pane from the engine rows and treats unmapped same-UID as Principal", async () => {
-    const ws = new TestWorkspace("peer-agent-row");
+  it("refuses two candidates, naming each pid and pane, and binds neither", async () => {
+    const f = farm("cos-adopt-two");
     try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const wPane = herdr.seedPane("work", undefined, [["grid_role", "lead"]]);
-      herdr.setPanePids(wPane, 600);
-      await herdr.agentStart("lead-alpha", "claude", wPane, 5_000);
-      seedAgentRow(ws.runsDir(), "lead-alpha", "lead", wPane);
-
-      const parents = new Map<number, number>([[601, 600]]);
-      const peers = new HerdrPeers(
-        herdr,
-        ws.runsDir(),
-        (p) => parents.get(p) ?? null,
-        1000,
-      );
-
-      expect(await peers.resolvePane({ pid: 601, uid: 1000 })).toEqual({
-        caller: "lead-alpha",
-        pane: wPane,
+      const one = f.pane("main", 500);
+      const two = f.pane("main2", 600);
+      f.herdr.advanceTicks();
+      await f.herdr.agentStart("cos", "claude", one, 5_000);
+      await f.herdr.agentStart("cos2", "claude", two, 5_000);
+      f.herdr.setProc(901, { cwd: f.ws.root });
+      f.herdr.setProc(902, { cwd: f.ws.root });
+      await expect(f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).rejects.toMatchObject({
+        message: expect.stringMatching(/pid 90\d in pane p\d, pid 90\d in pane p\d/),
       });
-
-      // Unmapped same-UID process -> Principal on resolvePane, refused on resolve.
-      expect(await peers.resolvePane({ pid: 999, uid: 1000 })).toEqual({
-        caller: PRINCIPAL,
-        pane: null,
-      });
-      await expect(peers.resolve({ pid: 999, uid: 1000 })).rejects.toMatchObject({
-        code: UNMAPPED_PEER,
-      });
+      expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
     } finally {
-      ws.cleanup();
+      f.close();
     }
   });
 
-  it("refuses a pane whose engine row names an open non-CoS agent cos", async () => {
-    const ws = new TestWorkspace("peer-cos-name-row");
+  it("ignores a pane token, a herdr name, a reported session and a written binding file", async () => {
+    const f = farm("cos-adopt-spoof");
     try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("work");
-      herdr.setPanePids(pane, 600);
-      await herdr.agentStart("w1", "claude", pane, 5_000);
-      seedAgentRow(ws.runsDir(), "cos", "peer", pane);
-
-      const peers = new HerdrPeers(
-        herdr,
-        ws.runsDir(),
-        (p) => (p === 601 ? 600 : null),
-        ownUid(),
+      const rogue = f.pane("work", 500, [{ pid: 610, exe: "bash" }]);
+      await f.herdr.agentStart("cos", "claude", rogue, 5_000);
+      await f.herdr.paneReportMetadata(rogue, "anyone", [["grid_role", "cos"]], "CoS");
+      f.herdr.setPaneSession(rogue, "sess:cos");
+      fs.writeFileSync(
+        path.join(f.ws.runsDir(), "cos.binding.json"),
+        JSON.stringify({ pane_id: rogue, pid: 610, start_ticks: 1, boot_id: "boot-fake", harness: "claude" }),
       );
-      await expect(peers.resolvePane({ pid: 601, uid: ownUid() })).rejects.toMatchObject({
-        code: UNMAPPED_PEER,
-      });
+      // The spoofed pane is not what the scan believes: it binds the one real
+      // harness under that shell, not the bash the pane's token points at.
+      expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toMatchObject({ kind: "adopted", pane: rogue });
+      const bound = f.db.prepare("SELECT pid FROM agent WHERE role = 'cos'").get() as { pid: number };
+      expect(bound.pid).not.toBe(610);
+      f.herdr.link(610, 611);
+      expect(await f.resolver().resolvePane({ pid: 611, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane: rogue });
     } finally {
-      ws.cleanup();
+      f.close();
     }
   });
 
-  it("writes nothing while it resolves, and takes no session, token or name for the CoS", async () => {
-    const ws = new TestWorkspace("peer-binding-readonly");
+  it("does not bind a harness that ran elsewhere, or one in a pane with an engine row", async () => {
+    const f = farm("cos-adopt-cwd");
     try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("work", undefined, [["grid_role", "worker"]]);
-      herdr.setPaneProcesses(pane, 600, [{ pid: 960, exe: "claude" }]);
-      await herdr.agentStart("w1", "claude", pane, 5_000);
-      seedAgentRow(ws.runsDir(), "w1", "peer", pane);
-      // A Pi CoS reports no session at all: herdr says nothing for its pane.
-      const bindings = bindCos(herdr, ws, pane, 960, { agentSession: "" });
-      const before = fs.readdirSync(ws.runsDir()).sort();
-      const peers = new HerdrPeers(
-        herdr,
-        ws.runsDir(),
-        ancestryOf([[601, 960], [960, 600], [600, 1]]),
-        ownUid(),
-        bindings,
-      );
-      // The binding says this pane and this pid, but the engine placed a worker
-      // there: the row wins, so a binding cannot promote another agent's pane.
-      expect(await peers.resolvePane({ pid: 601, uid: ownUid() })).toEqual({ caller: "w1", pane });
-
-      const db = openDb(path.join(ws.runsDir(), DB_FILE));
-      try {
-        expect(db.prepare("SELECT COUNT(*) AS n FROM agent WHERE role = 'cos'").get()).toEqual({ n: 0 });
-      } finally {
-        db.close();
-      }
-      expect(fs.readdirSync(ws.runsDir()).sort()).toEqual(before);
+      const elsewhere = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      await f.herdr.agentStart("cos", "claude", elsewhere, 5_000);
+      f.herdr.setProc(901, { cwd: "/tmp" });
+      expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
+      // In the root, named claude, but running another file: `claude` proves by exe.
+      f.herdr.setProc(901, { cwd: f.ws.root, comm: "claude", exe: "/bin/true" });
+      expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
+      f.herdr.setProc(901, { cwd: f.ws.root });
+      seedAgentRow(f.ws.runsDir(), "w1", "peer", elsewhere);
+      expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
     } finally {
-      ws.cleanup();
+      f.close();
+    }
+  });
+});
+
+describe("identity/cos verbs: start", () => {
+  it("binds only the child it launched, and the caller inside it is cos", async () => {
+    const f = farm("cos-start");
+    try {
+      const pane = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      const started = await f.call(COS_START, upCall(COS_START, { pane }));
+      expect(started).toMatchObject({ kind: "started", pane });
+      const pid = (started as { pid: number }).pid;
+      expect(pid).toBeGreaterThan(0);
+      expect(loadCosIdentity(f.ws.runsDir())).toEqual({ agentSession: "sess:cos", paneId: pane });
+      const row = f.db.prepare("SELECT harness, pid, session FROM agent WHERE role = 'cos'").get();
+      expect(row).toEqual({ harness: "claude", pid, session: "sess:cos" });
+      f.herdr.link(pid, 950);
+      expect(await f.resolver().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: "cos", pane });
+    } finally {
+      f.close();
     }
   });
 
+  it("refuses while a candidate runs, so a process it did not launch is never bound", async () => {
+    const f = farm("cos-start-existing");
+    try {
+      const pane = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      await f.herdr.agentStart("cos", "claude", pane, 5_000);
+      f.herdr.setProc(901, { cwd: f.ws.root });
+      await expect(f.call(COS_START, upCall(COS_START, { pane }))).rejects.toMatchObject({
+        message: expect.stringContaining("run `quaqua up`, which adopts it"),
+      });
+      expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+
+  it("binds the new child, not one that was under the shell before the launch", async () => {
+    const f = farm("cos-start-snapshot");
+    try {
+      const pane = f.pane("main", 500);
+      // A claude that predates the request and runs outside the root: not a candidate.
+      const old = f.herdr.forkChild(pane, "claude");
+      f.herdr.setProc(old, { cwd: "/tmp" });
+      const started = (await f.call(COS_START, upCall(COS_START, { pane }))) as { pid: number };
+      expect(started.pid).not.toBe(old);
+      expect(f.db.prepare("SELECT pid FROM agent WHERE role = 'cos'").get()).toEqual({ pid: started.pid });
+    } finally {
+      f.close();
+    }
+  });
+
+  it("refuses a busy pane, a shell outside the root, and a pane with an engine row", async () => {
+    const f = farm("cos-start-refusals");
+    try {
+      const busy = f.pane("busy", 500);
+      f.herdr.setPanePids(busy, 500, [777]);
+      await expect(f.call(COS_START, upCall(COS_START, { pane: busy }))).rejects.toMatchObject({
+        message: expect.stringContaining("is busy"),
+      });
+      const outside = f.pane("outside", 600);
+      f.herdr.setProc(600, { cwd: "/tmp" });
+      await expect(f.call(COS_START, upCall(COS_START, { pane: outside }))).rejects.toMatchObject({
+        message: expect.stringContaining("not the workspace root"),
+      });
+      const holder = f.pane("work", 700);
+      seedAgentRow(f.ws.runsDir(), "w1", "peer", holder);
+      await expect(f.call(COS_START, upCall(COS_START, { pane: holder }))).rejects.toMatchObject({
+        message: expect.stringContaining("holds the open agent 'w1'"),
+      });
+      expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+
+  it("refuses two new harnesses under the shell, naming both", async () => {
+    const f = farm("cos-start-two");
+    try {
+      const pane = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      // The kernel reports one more new 'claude' under the same shell: two launches.
+      const real = f.herdr.procFacts();
+      f.herdr.setProc(1401, {
+        comm: "claude", cwd: f.ws.root, ticks: real.nowTicks() ?? 0, exe: whichExecutable("claude") ?? undefined,
+      });
+      registerProcFacts({
+        ...real,
+        children: (pid) => [...real.children(pid), ...(real.children(pid).length > 0 ? [{ pid: 1401, exe: "claude" }] : [])],
+      });
+      await expect(f.call(COS_START, upCall(COS_START, { pane }))).rejects.toMatchObject({
+        message: expect.stringContaining("new 'claude' processes"),
+      });
+      expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+
+  it("refuses a squatted herdr name, names the holder, and launches nothing", async () => {
+    const f = farm("cos-start-clash");
+    try {
+      const squatter = f.pane("work", 600);
+      const pane = f.pane("main", 500);
+      // Another pane holds the herdr name 'cos' without being a CoS candidate.
+      await f.herdr.agentStart("cos", "bash", squatter, 5_000);
+      await expect(f.call(COS_START, upCall(COS_START, { pane }))).rejects.toMatchObject({
+        message: expect.stringContaining(`pane ${squatter} holds the herdr name 'cos'`),
+      });
+      expect(f.herdr.procFacts().children(500)).toHaveLength(0);
+      expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+});
+
+describe("identity/binding reload", () => {
+  it("keeps the CoS across a daemon restart, even when herdr minted a new pane id", async () => {
+    const f = farm("binding-reload");
+    try {
+      const pane = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      const started = (await f.call(COS_START, upCall(COS_START, { pane }))) as { pid: number };
+      f.herdr.link(started.pid, 950);
+      // The daemon restarts: a new resolver reads the row, and the pane id moved.
+      const restarted = new HerdrPeers(f.herdr, f.ws.runsDir());
+      expect(await restarted.resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: "cos", pane });
+      // A hand-written row pointing at a non-harness pid is not believed.
+      f.db.prepare("UPDATE agent SET pid = 610 WHERE role = 'cos'").run();
+      f.herdr.setProc(610, { comm: "bash" });
+      f.herdr.link(610, 611);
+      expect(await restarted.resolvePane({ pid: 611, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane: null });
+      // A legacy row (pane, no pid) is unbound: still Principal, and still reporting
+      // the pane 950 runs in (the harness descendant of the pane shell).
+      f.db.prepare("UPDATE agent SET pid = NULL, start_ticks = NULL, boot_id = NULL WHERE role = 'cos'").run();
+      expect(await restarted.resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
+    } finally {
+      f.close();
+    }
+  });
+
+  it("drops the reload when the pane shell, the harness name, the root or the holder disagrees", async () => {
+    const f = farm("binding-reload-guards");
+    try {
+      const pane = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      const started = (await f.call(COS_START, upCall(COS_START, { pane }))) as { pid: number };
+      f.herdr.link(started.pid, 950);
+      const peers = () => new HerdrPeers(f.herdr, f.ws.runsDir());
+      expect(await peers().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: "cos", pane });
+      // The bound pid is in the ancestry but the pane's shell is not: not the CoS.
+      f.herdr.link(999, started.pid);
+      expect(await peers().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane: null });
+      f.herdr.link(500, started.pid);
+      // The kernel calls the pid something else than the recorded harness.
+      f.herdr.setProc(started.pid, { comm: "bash" });
+      expect(await peers().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
+      f.herdr.setProc(started.pid, { comm: "claude", cwd: "/tmp" });
+      // The harness left the workspace root.
+      expect(await peers().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
+      f.herdr.setProc(started.pid, { cwd: f.ws.root });
+      // The pane now holds an open worker row: it is that agent, not the CoS.
+      seedAgentRow(f.ws.runsDir(), "w1", "peer", pane);
+      expect(await peers().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: "w1", pane });
+    } finally {
+      f.close();
+    }
+  });
+
+  it("is the Principal when the pid is gone, reused, or from another boot", async () => {
+    const f = farm("binding-kernel");
+    try {
+      const pane = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      const started = (await f.call(COS_START, upCall(COS_START, { pane }))) as { pid: number };
+      f.herdr.link(started.pid, 950);
+      const peers = () => new HerdrPeers(f.herdr, f.ws.runsDir());
+      expect(await peers().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: "cos", pane });
+      // A sibling in the same pane, not a descendant of the harness.
+      f.herdr.link(500, 951);
+      expect(await peers().resolvePane({ pid: 951, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
+      // Another boot.
+      const boot = f.db.prepare("SELECT boot_id FROM agent WHERE role = 'cos'").get() as { boot_id: string };
+      f.db.prepare("UPDATE agent SET boot_id = ? WHERE role = 'cos'").run("boot-other");
+      expect(await peers().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
+      // A reused pid: same number, other ticks.
+      f.db.prepare("UPDATE agent SET boot_id = ? WHERE role = 'cos'").run(boot.boot_id);
+      f.herdr.setProc(started.pid, { ticks: 1 });
+      expect(await peers().resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
+    } finally {
+      f.close();
+    }
+  });
 });
 
 describe("identity/retag & heal", () => {
@@ -609,11 +553,9 @@ describe("identity/retag & heal", () => {
     const ws = new TestWorkspace("identity-elig");
     try {
       expect(farmOf("/home/u/work/my-farm")).toBe("my-farm");
-
       fs.mkdirSync(path.join(ws.root, "projects"), { recursive: true });
       fs.writeFileSync(path.join(ws.root, "projects", "INDEX.md"), "# index\n", "utf8");
       expect(isEligibleWorkspace(ws.root, ws.root)).toBe(true);
-
       const wt = path.join(ws.root, ".wt", "w1");
       fs.mkdirSync(wt, { recursive: true });
       expect(isEligibleWorkspace(wt, ws.root)).toBe(false);
@@ -626,355 +568,30 @@ describe("identity/retag & heal", () => {
     const panes = new FakePaneOps();
     panes.panes.set("p1", { tokens: {} });
     panes.panes.set("p2", { tokens: { grid_role: "lead" } });
-
     expect(await retagCos(panes, "p1", "farm1", "CoS")).toEqual({ kind: "tagged" });
     expect(await retagCos(panes, "p1", "farm1", "CoS")).toEqual({ kind: "unchanged" });
-    expect(await retagCos(panes, "p2", "farm1", "CoS")).toEqual({
-      kind: "skipped",
-      role: "lead",
-    });
+    expect(await retagCos(panes, "p2", "farm1", "CoS")).toEqual({ kind: "skipped", role: "lead" });
     expect(panes.reports).toHaveLength(1);
   });
 
-  it("loads the binding's pane and session as the up resume hint, and heals its tokens", async () => {
-    const ws = new TestWorkspace("identity-heal");
+  it("heals the bound pane's tokens and reads the session from the row", async () => {
+    const f = farm("identity-heal");
     try {
+      const pane = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      await f.call(COS_START, upCall(COS_START, { pane }));
       const panes = new FakePaneOps();
-      panes.panes.set("pane-9", { agent_session: "sess-abc", tokens: {} });
-
-      const herdr = new FakeHerdr();
-      herdr.setPaneSession("pane-9", "sess-abc");
-      herdr.setStartTicks(42, 1042);
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
-      bindings.set({
-        paneId: "pane-9", pid: 42, startTicks: 1042, bootId: "boot-fake", harness: "claude",
-        workspaceId: "w1", agentSession: "sess-abc", boundMs: 1, by: COS_START,
-      });
-      expect(loadCosIdentity(ws.runsDir())).toEqual({ agentSession: "sess-abc", paneId: "pane-9" });
-      expect(bindings.current()?.pid).toBe(42);
-
-      const healed = await heal(panes, ws.runsDir());
+      panes.panes.set(pane, { agent_session: "sess:cos", tokens: {} });
+      expect(loadCosIdentity(f.ws.runsDir())).toEqual({ agentSession: "sess:cos", paneId: pane });
+      const healed = await heal(panes, f.ws.runsDir());
       expect(healed).toHaveLength(1);
-      expect(healed[0]).toContain("tagged cos pane pane-9");
-
-      // A pane id herdr handed on fails the session check and is left alone.
-      herdr.setPaneSession("pane-9", "sess:someone-else");
-      expect(await heal(panes, ws.runsDir())).toEqual([]);
-
-      expect(cosLabelIn(ws.runsDir())).toBe(DEFAULT_COS_LABEL);
-      const db = openDb(path.join(ws.runsDir(), DB_FILE));
-      try {
-        db.prepare("INSERT INTO setting (key, value_json) VALUES (?, ?)").run("ui.cos_label", JSON.stringify("Boss"));
-      } finally {
-        db.close();
-      }
-      expect(cosLabelIn(ws.runsDir())).toBe("Boss");
-      expect(fs.existsSync(path.join(ws.runsDir(), "cos.binding.json"))).toBe(true);
-      // An old-format record is inert: nothing reads it as the CoS.
-      fs.writeFileSync(path.join(ws.runsDir(), "cos.identity.json"), '{"agent_session":"x","pane_id":"pane-9"}');
-      expect(fs.existsSync(path.join(ws.runsDir(), "cos.identity.json"))).toBe(true);
+      expect(healed[0]).toContain(`tagged cos pane ${pane}`);
+      panes.panes.set(pane, { agent_session: "sess:someone-else", tokens: {} });
+      expect(await heal(panes, f.ws.runsDir())).toEqual([]);
+      expect(cosLabelIn(f.ws.runsDir())).toBe(DEFAULT_COS_LABEL);
+      expect(new HerdrPaneOps(f.herdr)).toBeDefined();
     } finally {
-      ws.cleanup();
-    }
-  });
-});
-
-describe("identity/cos verbs", () => {
-  it("starts the harness in the pane, binds it, and the caller inside it is then the CoS", async () => {
-    const ws = new TestWorkspace("cos-start");
-    try {
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("main");
-      herdr.setPaneProcesses(pane, 500);
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
-      const deps = verbDeps(herdr, ws, bindings);
-      try {
-        const started = (await startCos(deps, upReq(pane))) as Record<string, unknown>;
-        expect(started.kind).toBe("started");
-        const pid = started.pid as number;
-        expect(pid).toBeGreaterThan(0);
-        // The kernel child of the shell is what got bound, with its own ticks and boot.
-        expect(bindings.current()).toMatchObject({ paneId: pane, pid, startTicks: 1000 + pid, bootId: "boot-fake", by: COS_START });
-        expect(loadCosIdentity(ws.runsDir())).toEqual({ paneId: pane, agentSession: "sess:cos" });
-        // One open cos row, pointed at the pane.
-        expect(deps.db.prepare("SELECT pane_id FROM agent WHERE role = 'cos' AND ended_ms IS NULL").all())
-          .toEqual([{ pane_id: pane }]);
-        // A caller that runs inside the started harness is the CoS.
-        const peers = new HerdrPeers(
-          herdr, ws.runsDir(), ancestryOf([[501, pid], [pid, 500], [500, 1]]), ownUid(), bindings,
-        );
-        expect(await peers.resolvePane({ pid: 501, uid: ownUid() })).toEqual({ caller: "cos", pane });
-      } finally {
-        deps.db.close();
-      }
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  it("never rebinds while the bound process is alive, and refuses an agent caller", async () => {
-    const ws = new TestWorkspace("cos-rebind");
-    try {
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("main");
-      const other = herdr.seedPane("main2");
-      herdr.setPaneProcesses(pane, 500);
-      herdr.setPaneProcesses(other, 700);
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
-      const deps = verbDeps(herdr, ws, bindings);
-      try {
-        const first = (await startCos(deps, upReq(pane))) as Record<string, unknown>;
-        // A second start in another pane is a no-op: the live CoS keeps its pane.
-        const second = (await startCos(deps, upReq(other))) as Record<string, unknown>;
-        expect(second).toMatchObject({ kind: "live", pane, pid: first.pid });
-        expect(bindings.current()?.paneId).toBe(pane);
-        // An agent's call is refused, herdr-listed or engine-placed: only a caller
-        // in a plain shell pane, or in no pane, may start it (a live binding is a
-        // no-op first, so this asks with a fresh binding).
-        const fresh = new CosBindings(ws.runsDir(), herdr.procFacts(), null);
-        await herdr.agentStart("w1", "claude", other, 5_000);
-        await expect(
-          startCos({ ...deps, bindings: fresh }, { verb: COS_START, caller: "w1", caller_pane: other, args: { pane: other } } as never),
-        ).rejects.toMatchObject({ code: "refused", message: expect.stringContaining("outside every agent pane") });
-        // A detached caller, in no pane at all, may: it gains no identity from it.
-        await expect(
-          startCos({ ...deps, bindings: fresh, workspaceId: "w1" }, { verb: COS_START, caller: PRINCIPAL, caller_pane: null, args: { pane: other } } as never),
-        ).rejects.toMatchObject({ message: expect.stringContaining("the CoS pane the daemon recorded is p2") });
-      } finally {
-        deps.db.close();
-      }
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  it("adopts a harness a hand relaunch left in the pane, which read only until it does", async () => {
-    const ws = new TestWorkspace("cos-adopt");
-    try {
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("main");
-      herdr.setPaneProcesses(pane, 500);
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
-      const deps = verbDeps(herdr, ws, bindings);
-      try {
-        // A hand relaunch: the harness runs, nothing bound it, and the daemon
-        // already recorded this pane as the CoS pane (its one open cos row).
-        await herdr.agentStart("cos", "claude", pane, 5_000);
-        deps.db.prepare("INSERT INTO agent (name, role, started_ms, pane_id) VALUES ('cos','cos',?,?)")
-          .run(Date.now(), pane);
-        const pid = herdr.procFacts().children(500)[0]!.pid;
-        const parents = ancestryOf([[501, pid], [pid, 500], [500, 1]]);
-        expect(
-          await new HerdrPeers(herdr, ws.runsDir(), parents, ownUid(), bindings)
-            .resolvePane({ pid: 501, uid: ownUid() }),
-        ).toEqual({ caller: PRINCIPAL, pane });
-        const adopted = (await adoptCos(deps, upReq(pane))) as Record<string, unknown>;
-        expect(adopted).toMatchObject({ kind: "adopted", pane, pid });
-        expect(bindings.current()).toMatchObject({ paneId: pane, pid, by: COS_ADOPT });
-        expect(
-          await new HerdrPeers(herdr, ws.runsDir(), parents, ownUid(), bindings)
-            .resolvePane({ pid: 501, uid: ownUid() }),
-        ).toEqual({ caller: "cos", pane });
-      } finally {
-        deps.db.close();
-      }
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  it("refuses a pane outside the farm's workspace or one holding another agent", async () => {
-    const ws = new TestWorkspace("cos-refuse");
-    try {
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("elsewhere");
-      herdr.setPaneProcesses(pane, 500);
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
-      const deps = verbDeps(herdr, ws, bindings, "w-other-farm");
-      try {
-        await expect(startCos(deps, upReq(pane))).rejects.toMatchObject({
-          message: expect.stringContaining("not the farm's pinned"),
-        });
-        const inside = verbDeps(herdr, ws, bindings);
-        try {
-          seedAgentRow(ws.runsDir(), "w1", "peer", pane);
-          await expect(startCos(inside, upReq(pane))).rejects.toMatchObject({
-            message: expect.stringContaining("holds the open agent 'w1'"),
-          });
-        } finally {
-          inside.db.close();
-        }
-      } finally {
-        deps.db.close();
-      }
-    } finally {
-      ws.cleanup();
-    }
-  });
-});
-
-describe("identity/binding record", () => {
-  it("reports the matched pane even with no engine row, so 'in no pane' and 'in an unplaced pane' differ", async () => {
-    const ws = new TestWorkspace("peer-matched-pane");
-    try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("plain");
-      herdr.setPaneProcesses(pane, 500);
-      const peers = new HerdrPeers(herdr, ws.runsDir(), ancestryOf([[501, 500], [500, 1]]), ownUid(),
-        new CosBindings(ws.runsDir(), herdr.procFacts(), null));
-      expect(await peers.resolvePane({ pid: 501, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
-      // A process in no pane at all has no pane to report.
-      expect(await peers.resolvePane({ pid: 999, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane: null });
-      // Neither is an agent name.
-      await expect(peers.resolve({ pid: 501, uid: ownUid() })).rejects.toMatchObject({ code: UNMAPPED_PEER });
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  it("ignores a hand-written binding on reload unless it passes every check the verb makes", async () => {
-    const ws = new TestWorkspace("binding-reload");
-    try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("main");
-      herdr.setPaneProcesses(pane, 500, [{ pid: 950, exe: "claude" }]);
-      const parents = ancestryOf([[501, 950], [950, 500], [500, 1]]);
-      // The kernel view the daemon reads is the fake's, as the resolver gets it.
-      registerProcFacts(herdr.procFacts());
-      const file = (extra: Record<string, unknown>) => {
-        const good = {
-          pane_id: pane, pid: 950, start_ticks: 1950, boot_id: "boot-fake", harness: "claude",
-          workspace_id: "w1", agent_session: "", bound_ms: 1, by: "cos.start", ...extra,
-        };
-        fs.writeFileSync(path.join(ws.runsDir(), "cos.binding.json"), JSON.stringify(good));
-        // A fresh daemon reads the file once, as it does at start.
-        return new HerdrPeers(herdr, ws.runsDir(), parents, ownUid());
-      };
-      expect(await file({}).resolvePane({ pid: 501, uid: ownUid() })).toEqual({ caller: "cos", pane });
-      // Another workspace, another boot, another harness name, or a pid that is not
-      // the pane shell's child: the daemon starts unbound.
-      expect(await file({ workspace_id: "w2" }).resolvePane({ pid: 501, uid: ownUid() }))
-        .toEqual({ caller: PRINCIPAL, pane });
-      expect(await file({ boot_id: "boot-other" }).resolvePane({ pid: 501, uid: ownUid() }))
-        .toEqual({ caller: PRINCIPAL, pane });
-      expect(await file({ harness: "pi" }).resolvePane({ pid: 501, uid: ownUid() }))
-        .toEqual({ caller: PRINCIPAL, pane });
-      expect(await file({ pid: 960, start_ticks: 1960 }).resolvePane({ pid: 501, uid: ownUid() }))
-        .toEqual({ caller: PRINCIPAL, pane });
-      // The daemon does not rewrite or delete the file it refused.
-      expect(fs.existsSync(path.join(ws.runsDir(), "cos.binding.json"))).toBe(true);
-    } finally {
-      registerProcFacts(null);
-      ws.cleanup();
-    }
-  });
-
-  it("needs the bound pid itself in the caller's ancestry, and its own executable", async () => {
-    const ws = new TestWorkspace("binding-kernel-guards");
-    try {
-      openDb(path.join(ws.runsDir(), DB_FILE)).close();
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("main");
-      herdr.setPaneProcesses(pane, 500, [{ pid: 950, exe: "claude" }, { pid: 960, exe: "pi" }]);
-      herdr.setStartTicks(950, 1950);
-      herdr.setStartTicks(960, 1960);
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
-      bindings.set({
-        paneId: pane, pid: 950, startTicks: 1950, bootId: "boot-fake", harness: "claude",
-        workspaceId: "w1", agentSession: "", boundMs: 1, by: COS_START,
-      });
-      // Inside the pane but not inside the harness: a sibling the same shell started.
-      const sibling = new HerdrPeers(herdr, ws.runsDir(), ancestryOf([[601, 500], [500, 1]]), ownUid(), bindings);
-      expect(await sibling.resolvePane({ pid: 601, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
-      // The bound pid, but the recorded harness name is another child's executable.
-      bindings.set({
-        paneId: pane, pid: 950, startTicks: 1950, bootId: "boot-fake", harness: "pi",
-        workspaceId: "w1", agentSession: "", boundMs: 1, by: COS_START,
-      });
-      const wrongExe = new HerdrPeers(herdr, ws.runsDir(), ancestryOf([[501, 950], [950, 500], [500, 1]]), ownUid(), bindings);
-      expect(await wrongExe.resolvePane({ pid: 501, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  it("starts the CoS by pane id when another pane holds the herdr name 'cos'", async () => {
-    const ws = new TestWorkspace("cos-name-squat");
-    try {
-      const herdr = new FakeHerdr();
-      const squatter = herdr.seedPane("work");
-      const pane = herdr.seedPane("main");
-      herdr.setPaneProcesses(squatter, 700);
-      herdr.setPaneProcesses(pane, 500);
-      await herdr.agentStart("cos", "claude", squatter, 5_000);
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
-      const deps = verbDeps(herdr, ws, bindings);
-      try {
-        const started = (await startCos(deps, upReq(pane))) as Record<string, unknown>;
-        expect(started).toMatchObject({ kind: "started", pane });
-        // The launch went into the pane's own shell, by pane id.
-        expect(herdr.paneRuns).toHaveLength(1);
-        expect(herdr.paneRuns[0]![0]).toBe(pane);
-        expect(herdr.paneRuns[0]![1]).toContain("'claude'");
-        expect(bindings.current()).toMatchObject({ paneId: pane, harness: "claude" });
-      } finally {
-        deps.db.close();
-      }
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  it("names the leftover harness and pane when it starts one it cannot bind", async () => {
-    const ws = new TestWorkspace("cos-half-state");
-    try {
-      const herdr = new FakeHerdr();
-      const pane = herdr.seedPane("main");
-      // The pane shell reports no children: the harness it started cannot be found.
-      herdr.setPaneProcesses(pane, 500);
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
-      const deps = { ...verbDeps(herdr, ws, bindings), findMs: 0, proc: { ...herdr.procFacts(), children: () => [] } };
-      try {
-        await expect(startCos(deps, upReq(pane))).rejects.toMatchObject({
-          message: expect.stringContaining("in pane p2"),
-        });
-        // Nothing half written: no binding, no cos row.
-        expect(bindings.current()).toBeNull();
-        expect(deps.db.prepare("SELECT COUNT(*) AS n FROM agent WHERE role = 'cos'").get()).toEqual({ n: 0 });
-      } finally {
-        deps.db.close();
-      }
-    } finally {
-      ws.cleanup();
-    }
-  });
-
-  it("adopts only the pane the daemon recorded, and refuses a hand relaunch elsewhere", async () => {
-    const ws = new TestWorkspace("cos-adopt-elsewhere");
-    try {
-      const herdr = new FakeHerdr();
-      const recorded = herdr.seedPane("main");
-      const elsewhere = herdr.seedPane("main2");
-      herdr.setPaneProcesses(recorded, 500, [{ pid: 950, exe: "claude" }]);
-      herdr.setPaneProcesses(elsewhere, 700, [{ pid: 960, exe: "claude" }]);
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts(), null);
-      const deps = verbDeps(herdr, ws, bindings);
-      try {
-        // The daemon's last write was the recorded pane.
-        deps.db.prepare("INSERT INTO agent (name, role, started_ms, pane_id) VALUES ('cos','cos',?,?)")
-          .run(Date.now(), recorded);
-        await expect(adoptCos(deps, upReq(elsewhere))).rejects.toMatchObject({
-          message: expect.stringContaining(`the CoS pane the daemon recorded is ${recorded}`),
-        });
-        const adopted = (await adoptCos(deps, upReq(recorded))) as Record<string, unknown>;
-        expect(adopted).toMatchObject({ kind: "adopted", pane: recorded, pid: 950 });
-      } finally {
-        deps.db.close();
-      }
-    } finally {
-      ws.cleanup();
+      f.close();
     }
   });
 });

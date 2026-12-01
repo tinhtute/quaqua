@@ -9,7 +9,7 @@ import { openDb } from "../src/core/db/index.js";
 import { farmOf } from "../src/governance/identity/index.js";
 import { TestWorkspace } from "./testkit/index.js";
 import { CliUp, CONFIRM_GUARD_KEY, agentInPaneJson, cosPane, up, upCmd, type UpHost } from "../src/orchestration/up/index.js";
-import { CosBindings, COS_START, startCos } from "../src/governance/identity/index.js";
+import { COS_START, registerProcFacts, startCos } from "../src/governance/identity/index.js";
 import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
 import { PRINCIPAL } from "../src/core/contracts/index.js";
 import { CONFIRM_GUARD_KEY as SPAWN_CONFIRM_GUARD_KEY } from "../src/orchestration/task/spawn_cmd.js";
@@ -42,7 +42,7 @@ function hosts() {
   const daemon = {
     // The daemon is the one writer of the binding: `up` never starts an agent itself.
     cosStart: vi.fn<DaemonHost["cosStart"]>((pane) => ({ kind: "started" as const, pane, pid: 42 })),
-    cosAdopt: vi.fn<DaemonHost["cosAdopt"]>((pane) => ({ kind: "live" as const, pane, pid: 42 })),
+    cosAdopt: vi.fn<DaemonHost["cosAdopt"]>(() => ({ kind: "none" as const, pane: null, pid: null })),
     service: vi.fn(() => ({ unit: "unit", status: "status unit" })),
     ping: vi.fn<DaemonHost["ping"]>(() => ({ kind: "answers" })),
     unitInstalled: vi.fn(() => true),
@@ -75,6 +75,7 @@ it("starts the herdr session first, ignores stale identity on creation, focuses 
 it("reuses a live agent and warns on focus failures without attaching from a pane", async () => {
   const { host, daemon } = hosts();
   host.cosPane.mockReturnValue({ pane: "p1", live: true });
+  daemon.cosAdopt.mockResolvedValueOnce({ kind: "live", pane: "p1", pid: 42 });
   host.insideHerdr.mockReturnValue(true);
   host.focus.mockRejectedValue(new Error("no focus"));
   daemon.ping.mockReturnValue({ kind: "refused", why: "not a principal" });
@@ -82,7 +83,7 @@ it("reuses a live agent and warns on focus failures without attaching from a pan
   expect(daemon.startUnit).not.toHaveBeenCalled();
   expect(host.line).toHaveBeenCalledWith(expect.stringContaining("focusing it failed (no focus)"));
   expect(daemon.cosStart).not.toHaveBeenCalled();
-  expect(daemon.cosAdopt).toHaveBeenCalledWith("p1");
+  expect(daemon.cosAdopt).toHaveBeenCalled();
   expect(host.attach).not.toHaveBeenCalled();
 });
 
@@ -107,6 +108,7 @@ it("resumes Pi but never guesses a generic resume flag or starts in an occupied 
   expect(host.line).toHaveBeenCalledWith(expect.stringContaining("has no resume flag"));
   daemon.cosStart.mockClear();
   host.agentInPane.mockReturnValue({ pane: "p1", status: "idle", name: "other", session: null });
+  daemon.cosAdopt.mockResolvedValueOnce({ kind: "live", pane: "p1", pid: 42 });
   expect(await up(host, daemon)).toBe("live");
   expect(daemon.cosStart).not.toHaveBeenCalled();
 });
@@ -160,12 +162,10 @@ it("selects a tagged or matching recorded CoS pane ahead of fallback tab order, 
   });
   // A tag names nobody: the recorded pane wins, and with no record tab order decides.
   expect(cosPane(lists("cos"), "w1")).toEqual({ pane: "p1", live: false });
-  expect(cosPane(lists("cos"), "w1", { paneId: "p1", agentSession: "" })).toEqual({ pane: "p1", live: false });
-  expect(cosPane(lists(), "w1", { paneId: "p2", agentSession: "old" })).toEqual({ pane: "p2", live: true });
-  expect(cosPane(lists(), "w1", { paneId: "p2", agentSession: "stale" })).toEqual({ pane: "p1", live: false });
-  expect(cosPane(lists("worker"), "w1", { paneId: "p2", agentSession: "old" }).pane).toBe("p1");
-  // A worker pane is never the CoS, even when it is the recorded one.
-  expect(cosPane(lists(undefined, false), "w1", { paneId: "p3", agentSession: "x" }).pane).toBe("p1");
+  expect(cosPane(lists("cos"), "w1")).toEqual({ pane: "p1", live: false });
+  // A token, a record and a session choose nothing: tab order, never a worker.
+  expect(cosPane(lists(), "w1")).toEqual({ pane: "p1", live: false });
+  expect(cosPane(lists("worker"), "w1").pane).toBe("p1");
   expect(() => cosPane(lists(undefined, true), "w1")).toThrow("hosts a worker");
   expect(() => cosPane(lists(), "missing")).toThrow("has no pane");
   expect(agentInPaneJson(lists().agents, "p2")).toMatchObject({ name: null, status: "idle", session: "old" });
@@ -205,11 +205,10 @@ it("adopts a CoS that has been running unbound and says so in one line", async (
   host.cosPane.mockReturnValue({ pane: "p1", live: true });
   daemon.cosAdopt.mockResolvedValueOnce({ kind: "adopted", pane: "p1", pid: 42 });
   expect(await up(host, daemon)).toBe("adopted");
-  expect(daemon.cosAdopt).toHaveBeenCalledWith("p1");
+  expect(daemon.cosAdopt).toHaveBeenCalled();
   expect(daemon.cosStart).not.toHaveBeenCalled();
-  const said = host.line.mock.calls.map(([line]) => line as string).filter((line) => line.includes("read only"));
+  const said = host.line.mock.calls.map(([line]) => line as string).filter((line) => line.includes("adopted the CoS"));
   expect(said).toHaveLength(1);
-  expect(said[0]).toContain("adopted it");
 });
 
 it("keeps an unopenable database unreachable instead of a bare start failure", async () => {
@@ -281,13 +280,16 @@ it("reports the pane's own words when the daemon's start fails", async () => {
       ] as const) {
         db.prepare("INSERT INTO setting (key, value_json) VALUES (?, ?)").run(key, JSON.stringify(value));
       }
-      const bindings = new CosBindings(ws.runsDir(), herdr.procFacts());
+      herdr.setWorkspaceRoot(ws.root);
+      herdr.setPaneProcesses(pane, 500);
+      registerProcFacts(herdr.procFacts());
       await expect(
-        startCos({ runsDir: ws.runsDir(), db, herdr, bindings, proc: herdr.procFacts(), workspaceId: "w1",
-          sleep: () => Promise.resolve() },
+        startCos({ runsDir: ws.runsDir(), db, herdr, proc: herdr.procFacts(),
+          sleep: () => Promise.resolve(), findMs: 0 },
           { verb: COS_START, caller: PRINCIPAL, caller_pane: null, args: { pane } } as never),
       ).rejects.toMatchObject({ message: expect.stringContaining("Error: cannot find extension .qq/pi-gate.ts") });
     } finally {
+      registerProcFacts(null);
       db.close();
     }
   } finally { ws.cleanup(); }

@@ -131,6 +131,8 @@ describe("the CoS and the daemon unit are the CoS's and anh iu's", () => {
     "launchctl bootout gui/501/com.quaqua.daemon",
     "pkill -f 'quaqua daemon'",
     "kill $(pgrep -f 'quaqua daemon')",
+    "pkill -f dist/main.js daemon",
+    "Q=up; quaqua \"$Q\"",
     "echo '{}' > runs/cos.binding.json",
     "rm -f runs/cos.binding.json",
     "python3 -c \"open('runs/cos.binding.json','w').write('x')\"",

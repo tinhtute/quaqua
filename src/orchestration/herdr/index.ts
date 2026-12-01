@@ -27,7 +27,6 @@ export enum Verb {
   AgentRename = "AgentRename",
   PaneRead = "PaneRead",
   PaneSendKeys = "PaneSendKeys",
-  PaneRun = "PaneRun",
   PaneProcessInfo = "PaneProcessInfo",
   PaneMove = "PaneMove",
   WorkspaceList = "WorkspaceList",
@@ -105,8 +104,6 @@ export interface HerdrClient {
   paneRead(pane: string, lines: number): Promise<Reply>;
   /** `herdr pane send-keys PANE KEYS...`: keys to a pane, addressed by id, never by an agent name. */
   paneSendKeys(pane: string, keys: readonly string[]): Promise<Reply>;
-  /** `herdr pane run PANE CMD`: types `cmd` into the pane's own shell, so no herdr name is needed. */
-  paneRun(pane: string, command: string): Promise<Reply>;
   paneProcessInfo(pane: string): Promise<Reply>;
 }
 
@@ -352,10 +349,6 @@ export class CliHerdr implements HerdrClient {
 
   paneSendKeys(pane: string, keys: readonly string[]): Promise<Reply> {
     return this.run(["pane", "send-keys", pane, ...keys]);
-  }
-
-  paneRun(pane: string, command: string): Promise<Reply> {
-    return this.run(["pane", "run", pane, command]);
   }
 
   paneMove(pane: string, to: MoveTo): Promise<Reply> {

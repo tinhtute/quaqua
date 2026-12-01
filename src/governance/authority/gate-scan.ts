@@ -380,10 +380,13 @@ function checkWords(words: readonly string[], depth: number, deep: boolean, flat
     if (call >= 0) {
       const tail = words.slice(call + 1), verb = tail.find((w) => !w.startsWith("-"));
       if (!verb || !/^[A-Za-z0-9._-]+$/.test(verb) || tail.some((w) => grantWord.test(w))) add(f, act(Action.GrantWrite, GRANT));
-      // The CoS's own verbs: starting or adopting it, and addressing it.
-      else if (verb === "up" || /^cos\./.test(verb)) add(f, act(Action.DbWrite, COS));
-    } else if (base === "quaqua" && args.find((w) => !w.startsWith("-")) === "up") {
-      add(f, act(Action.DbWrite, COS));
+      // The CoS's own verbs: starting or adopting it, and addressing it. A verb
+      // word built by a variable (`Q=up; quaqua $Q`) is the same ask.
+      else if (verb === "up" || /^cos\./.test(verb) || /^\$/.test(verb)) add(f, act(Action.DbWrite, COS));
+    } else if (base === "quaqua") {
+      const first = args.find((w) => !w.startsWith("-")) ?? "";
+      // A verb word built by a variable (`Q=up; quaqua "$Q"`) is the same ask.
+      if (first === "up" || /^["']*\$/.test(first)) add(f, act(Action.DbWrite, COS));
     }
   }
   if (base === "systemctl" || base === "launchctl") return serviceManager(base, args);
@@ -417,7 +420,8 @@ export function scanCommand(command: string, depth = 0, deep = true): Scan {
   const f = empty();
   // A literal signal aimed at this daemon, even through `$(pgrep …)`: a caller
   // never stops the daemon, and no tokenization should be able to hide it.
-  if (/(?:^|[^\w-])(?:kill|pkill|killall)[^\n]*\bquaqua\b[^\n]*\bdaemon\b/.test(command)) {
+  if (/(?:^|[^\w-])(?:kill|pkill|killall)[^\n]*\bquaqua\b[^\n]*\bdaemon\b/.test(command)
+      || /(?:^|[^\w-])(?:kill|pkill|killall)[^\n]*dist\/main\.js[^\n]*\bdaemon\b/.test(command)) {
     add(f, act(Action.DbWrite, UNIT));
   }
   const { commands, redirects, indeterminate } = scanShell(command);

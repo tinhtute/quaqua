@@ -96,6 +96,9 @@ it("retains the shell hook's fail-closed fallback when the quaqua binary is miss
     "echo '{}' > runs/cos.binding.json",
     "herdr workspace rename w1 farm",
     "pkill -f 'quaqua daemon'",
+    "pkill -f dist/main.js daemon",
+    "(quaqua up)",
+    "Q=up; quaqua \"$Q\"",
   ]) expect(fallback("Bash", { command }), command).toBe(2);
   for (const command of [
     "git status", "git tag", "git tag -l", "git tag --list 'v*'", "git branch --list",

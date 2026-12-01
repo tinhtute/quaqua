@@ -59,19 +59,11 @@ export function cosPane(lists: PaneLists, workspace: string, recorded?: CosIdent
   if (!cands.length) {
     throw new Error(`every pane of workspace ${workspace} hosts a worker (grid_role=worker); close one or give the CoS its own tab`);
   }
-  const live = (pane: string) => agentInPaneJson(lists.agents, pane);
-  // The daemon's record picks the pane. A pane token (`grid_role=cos`) is
-  // display only: any pane can write one, so it never chooses the CoS.
-  if (recorded && cands.some((p) => p.id === recorded.paneId)) {
-    // A binding's pane is the CoS pane; a harness that reports no session (Pi)
-    // records an empty one, and the pane still wins.
-    const agent = live(recorded.paneId);
-    if (recorded.agentSession === "" ? agent !== null : agent?.session === recorded.agentSession) {
-      return { pane: recorded.paneId, live: true };
-    }
-  }
+  // The pane is where a start would go: tab order, never a worker, and never a
+  // pane token or a recorded pane id — herdr mints new ids across a restart, and
+  // any pane can write a token.
   const pane = cands[0]!.id;
-  return { pane, live: live(pane) !== null };
+  return { pane, live: agentInPaneJson(lists.agents, pane) !== null };
 }
 
 /**
