@@ -313,7 +313,7 @@ export async function runLead(ctx: Ctx, args: readonly string[]): Promise<LeadSp
   await prompt(`You are the Lead of project ${slug} (repo ${repo}). Integrate on branch ${integBranch}. Plan the work, spawn peers with \`quaqua worker spawn\`, review and accept their reports, and report to the CoS with \`quaqua mail send --to cos\`.`);
   if (task !== undefined) await prompt(task);
   return { name, kind, pane, integBranch, kickoffSent: task !== undefined,
-    next: task === undefined ? `NEXT: herdr agent prompt ${name} "<kickoff>"` : undefined };
+    next: task === undefined ? `NEXT: quaqua worker prompt ${name} "<kickoff>"` : undefined };
 }
 
 async function liveWith<T>(env: CliEnv, deps: SpawnCommandDeps, herdr: HerdrClient, pid: number,

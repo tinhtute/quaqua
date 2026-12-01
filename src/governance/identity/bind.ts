@@ -139,7 +139,9 @@ export const linuxProc: ProcFacts = {
   exe(pid: number): string | null {
     if (!linux) return null;
     try {
-      return fs.realpathSync(`/proc/${pid}/exe`);
+      // `readlink`, not realpath: a binary that an update replaced or removed
+      // still has a target, and the kernel appends " (deleted)" when it is gone.
+      return fs.readlinkSync(`/proc/${pid}/exe`);
     } catch {
       return null;
     }
@@ -210,12 +212,27 @@ export function isHarness(
   const comm = proc.comm(pid);
   if (comm === null) return false;
   const name = comm.trim().split("/").pop() ?? "";
-  if (opts.byExecutable) {
-    const want = whichExecutable(harnessKind);
-    const got = proc.exe(pid);
-    return name === harnessKind && want !== null && got === want;
-  }
-  return name === harnessKind;
+  if (name !== harnessKind) return false;
+  if (!opts.byExecutable) return true;
+  const got = proc.exe(pid);
+  const want = whichExecutable(harnessKind);
+  return got !== null && want !== null && sameInstallation(got, want);
+}
+
+/**
+ * "Same installation", for a binary the harness updates under itself: the file the
+ * process runs and the file `PATH` resolves today are the same file, or both sit in
+ * the same directory — on this machine `~/.local/bin/claude` is a symlink into
+ * `~/.local/share/claude/versions/`, so versions 2.1.331-333 are one installation
+ * and an update between launch and adopt keeps the process bindable. A removed
+ * binary keeps its path with the kernel's " (deleted)" suffix. Anything else — a
+ * `claude` in /tmp, another harness's directory, the filesystem root — is foreign.
+ */
+export function sameInstallation(got: string, want: string): boolean {
+  const clean = got.replace(/ \(deleted\)$/, "");
+  if (clean === want) return true;
+  const dir = path.dirname(clean);
+  return dir !== "/" && dir === path.dirname(want) && path.basename(clean).length > 0;
 }
 
 /** One pane, as herdr describes it: the shell that started its harness. */

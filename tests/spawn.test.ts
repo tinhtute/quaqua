@@ -260,7 +260,7 @@ describe("lead spawn", () => {
     await expect(runLead(ctx, ["missing"])).rejects.toThrow("unknown project");
     project();
     await expect(runLead(ctx, ["example"])).resolves.toMatchObject({
-      kickoffSent: false, next: 'NEXT: herdr agent prompt example-lead "<kickoff>"',
+      kickoffSent: false, next: 'NEXT: quaqua worker prompt example-lead "<kickoff>"',
     });
   });
   it("prompts nothing until ready", async () => {

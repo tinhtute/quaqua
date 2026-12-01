@@ -158,6 +158,9 @@ describe("the CoS and the daemon unit are the CoS's and anh iu's", () => {
     "quaqua upgrade",
     "crontab -l",
     "quaqua worker kill w1; quaqua daemon status",
+    "git commit -m \"fix: call cos.adopt at startup\"",
+    "quaqua worker prompt w1 \"Hard constraints: do not run `quaqua up`; look at the gate\"",
+    "cat notes.md | grep \"quaqua up\" | sh -c wc",
   ])("leaves %s alone", async (cmd) => {
     expect(scanCommand(cmd).listed).toHaveLength(0);
     expect((await asCos(cmd)).kind).toBe("allow");

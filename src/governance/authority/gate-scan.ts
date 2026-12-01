@@ -417,8 +417,23 @@ function checkWords(words: readonly string[], depth: number, deep: boolean, flat
 
 /** A quaqua CoS verb anywhere in a text: `up`, `call cos.*` or a `$`-built verb. */
 const cosText = /(?:^|[^\w-])(?:quaqua|call)\s+(?:call\s+)?(?:up(?:[^a-zA-Z0-9_-]|$)|cos\.|["']*\$)/;
-/** A shell that would run text handed to it. */
-const pipeToShell = /\|\s*(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|fish|ash)\b/;
+/** The shells that run text handed to them, and the schedulers that run it later. */
+const shellsRunText = /^(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|fish|ash)$/;
+const schedulers = /^(?:\S*\/)?(?:crontab|at|batch)$/;
+/** Commands whose argument is a message: a substitution inside it is text, not a job. */
+const messageCommands = /^(?:quaqua (?:worker prompt|mail|call|backlog|playbook|source|config)|git commit|echo|printf)$/;
+
+/** True when every command after `k` is a message command, so `k` fed text to one. */
+function carriedAsText(commands: readonly string[][], k: number): boolean {
+  if (k + 1 >= commands.length) return false;
+  for (let j = k + 1; j < commands.length; j++) {
+    const seg = commands[j]!;
+    const i = commandIndex(seg);
+    const head = [basename(seg[i] ?? ""), ...seg.slice(i + 1, i + 3)].join(" ").trim();
+    if (!messageCommands.test(head)) return false;
+  }
+  return true;
+}
 
 export function scanCommand(command: string, depth = 0, deep = true): Scan {
   if (depth > 32) return blocked(PANE);
@@ -431,19 +446,27 @@ export function scanCommand(command: string, depth = 0, deep = true): Scan {
   }
   const { commands, redirects, indeterminate } = scanShell(command);
   if (indeterminate) return blocked(PANE);
-  // A schedule runs the text later, with no pane and no harness ancestor, and a
-  // pipe into a shell runs it now: both are the same ask as typing it. Read from
-  // the whole text, because the text is the argument, not a command word.
-  if (cosText.test(command)) {
-    const words = command.split(/[^\w-]+/).filter(Boolean);
-    const scheduled = words.some((w) => /^(crontab|at|batch)$/.test(w));
-    if (scheduled || pipeToShell.test(command)) add(f, act(Action.DbWrite, COS));
+  // A schedule, or a shell reading a pipe, runs text that no command word of its
+  // own holds: the CoS verb is in the feeding segment. Only those readers are
+  // read for it, so a commit message or a brief that merely mentions `quaqua up`
+  // (with or without the word "at") is left alone.
+  for (const [k, seg] of commands.entries()) {
+    const i = commandIndex(seg);
+    const base = i < 0 ? "" : basename(seg[i]!);
+    const args = seg.slice(i + 1);
+    const runsOwnCommand = args.some((w, j) => (w === "-c" || w === "-lc") && args[j + 1] !== undefined);
+    const reader = (schedulers.test(base) || (shellsRunText.test(base) && k > 0 && !runsOwnCommand));
+    if (!reader) continue;
+    const fed = `${commands[k - 1]?.join(" ") ?? ""} ${args.join(" ")}`;
+    if (cosText.test(fed)) add(f, act(Action.DbWrite, COS));
   }
   let cd: Target;
   for (const seg of commands) {
     const i = commandIndex(seg), base = i < 0 ? "" : basename(seg[i]!);
     const args = seg.slice(i + 1);
-    add(f, checkWords(seg, depth, deep));
+    // A backtick inside a brief is a substitution to the shell, but the brief is
+    // the argument of a message command: what it quotes is text, not a job.
+    if (!carriedAsText(commands, commands.indexOf(seg))) add(f, checkWords(seg, depth, deep));
     add(f, gitEnv(seg, depth));
     if (/^(cd|pushd|popd|chdir)$/.test(base)) {
       const dest = args.find((w) => !w.startsWith("-"));

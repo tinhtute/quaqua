@@ -103,6 +103,8 @@ it("retains the shell hook's fail-closed fallback when the quaqua binary is miss
     "env quaqua up",
     "bash -c 'quaqua up'",
     "true\nquaqua up",
+    "killall -9 node dist/main.js daemon",
+    "pkill --newest -f \"quaqua daemon\"",
   ]) expect(fallback("Bash", { command }), command).toBe(2);
   for (const command of [
     "git status", "git tag", "git tag -l", "git tag --list 'v*'", "git branch --list",
@@ -110,6 +112,9 @@ it("retains the shell hook's fail-closed fallback when the quaqua binary is miss
     "herdr pane get 1-1", "quaqua call caller.lookup", "systemctl --user status quaqua-daemon",
     "cat runs/cos.binding.json", "quaqua upgrade", "echo 'see quaqua up docs'", "herdr workspace list",
     "quaqua call caller.lookup",
+    "echo \"then quaqua up\"",
+    "echo -n quaqua up",
+    "kill 123 && quaqua daemon status",
   ]) expect(fallback("Bash", { command }), command).toBe(0);
   expect(fallback("Write", { file_path: "/tmp/notes.md", content: "run git push and herdr pane split" })).toBe(0);
   expect(fallback("Edit", { file_path: "/tmp/a.rs", content: "git tag v1" })).toBe(0);

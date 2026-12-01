@@ -115,8 +115,13 @@ function farm(name: string) {
   herdr.setWorkspaceRoot(ws.root);
   // A `claude` the PATH resolves, so the executable test has a file to compare.
   const bin = path.join(ws.root, "bin");
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  // The layout on this machine: `bin/claude` is a symlink into `bin/versions/`.
+  const versions = path.join(bin, "versions");
+  fs.mkdirSync(versions, { recursive: true });
+  for (const version of ["2.1.333", "2.1.300"]) {
+    fs.writeFileSync(path.join(versions, version), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }
+  fs.symlinkSync(path.join(versions, "2.1.333"), path.join(bin, "claude"));
   const path0 = process.env.PATH;
   process.env.PATH = `${bin}:${path0 ?? ""}`;
   registerProcFacts(herdr.procFacts());
@@ -133,6 +138,11 @@ function farm(name: string) {
       const id = herdr.seedPane(tab);
       herdr.setPaneProcesses(id, shell, children);
       return id;
+    },
+    /** The pane id seeded under `tab`, for assertions after a call. */
+    paneId(tab: string): string {
+      for (const [id, label] of herdr.paneLabels()) if (label === tab) return id;
+      throw new Error(`no pane for tab ${tab}`);
     },
     close(): void {
       process.env.PATH = path0;
@@ -279,7 +289,7 @@ describe("identity/cos verbs: adopt (no pane argument)", () => {
       // A hand relaunch: the pane shell forked claude, running in the workspace root.
       f.herdr.advanceTicks();
       await f.herdr.agentStart("cos", "claude", pane, 5_000);
-      f.herdr.setProc(901, { cwd: f.ws.root });
+      f.herdr.setProc(901, { cwd: f.ws.root, exe: path.join(f.ws.root, "bin", "versions", "2.1.333") });
       const adopted = await f.call(COS_ADOPT, upCall(COS_ADOPT, {}));
       expect(adopted).toMatchObject({ kind: "adopted", pane, pid: 901 });
       // The row names the CoS, and the caller inside the harness is now cos.
@@ -332,6 +342,28 @@ describe("identity/cos verbs: adopt (no pane argument)", () => {
       f.close();
     }
   });
+  it("ignores a pane token, a herdr name, a reported session and a written binding file", async () => {
+    const f = farm("cos-adopt-spoof");
+    try {
+      const rogue = f.pane("work", 500, [{ pid: 610, exe: "bash" }]);
+      await f.herdr.agentStart("cos", "claude", rogue, 5_000);
+      await f.herdr.paneReportMetadata(rogue, "anyone", [["grid_role", "cos"]], "CoS");
+      f.herdr.setPaneSession(rogue, "sess:cos");
+      fs.writeFileSync(
+        path.join(f.ws.runsDir(), "cos.binding.json"),
+        JSON.stringify({ pane_id: rogue, pid: 610, start_ticks: 1, boot_id: "boot-fake", harness: "claude" }),
+      );
+      // The spoofed pane is not what the scan believes: it binds the one real
+      // harness under that shell, not the bash the pane's token points at.
+      expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toMatchObject({ kind: "adopted", pane: rogue });
+      const bound = f.db.prepare("SELECT pid FROM agent WHERE role = 'cos'").get() as { pid: number };
+      expect(bound.pid).not.toBe(610);
+      f.herdr.link(610, 611);
+      expect(await f.resolver().resolvePane({ pid: 611, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane: rogue });
+    } finally {
+      f.close();
+    }
+  });
 
   it("does not bind a harness that ran elsewhere, or one in a pane with an engine row", async () => {
     const f = farm("cos-adopt-cwd");
@@ -341,7 +373,7 @@ describe("identity/cos verbs: adopt (no pane argument)", () => {
       await f.herdr.agentStart("cos", "claude", elsewhere, 5_000);
       f.herdr.setProc(901, { cwd: "/tmp" });
       expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
-      // In the root, named claude, but running another file: `claude` proves by exe.
+      // In the root, named claude, but running another file outside the install.
       f.herdr.setProc(901, { cwd: f.ws.root, comm: "claude", exe: "/bin/true" });
       expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
       f.herdr.setProc(901, { cwd: f.ws.root });
@@ -534,9 +566,15 @@ describe("identity/cos verbs: a failed bind write", () => {
         message: expect.stringContaining("the binding could not be written"),
       });
       expect(f.db.prepare("SELECT pid, harness, session FROM agent WHERE role = 'cos'").get()).toEqual(before);
-      // Rolled back, not left open: another write commits on its own.
-      f.db.prepare("INSERT INTO setting (key, value_json) VALUES ('rv.probe', '1')").run();
-      expect(f.db.prepare("SELECT value_json FROM setting WHERE key = 'rv.probe'").get()).toEqual({ value_json: "1" });
+      // Rolled back, not left open: a second connection can write at once, which
+      // an uncommitted transaction on the first would block.
+      const other = openDb(path.join(f.ws.runsDir(), DB_FILE));
+      try {
+        other.prepare("INSERT INTO setting (key, value_json) VALUES ('rv.probe', '1')").run();
+        expect(other.prepare("SELECT value_json FROM setting WHERE key = 'rv.probe'").get()).toEqual({ value_json: "1" });
+      } finally {
+        other.close();
+      }
       expect(first.pid).toBeGreaterThan(0);
     } finally {
       f.close();
@@ -683,6 +721,49 @@ describe("identity/retag & heal", () => {
       expect(new HerdrPaneOps(f.herdr)).toBeDefined();
     } finally {
       f.close();
+    }
+  });
+});
+
+describe("identity/cos verbs: the executable test follows the installation", () => {
+  it("accepts a harness updated or deleted after launch, and refuses a foreign path", async () => {
+    // The layout on this machine: bin/claude -> bin/versions/2.1.333.
+    const ws = new TestWorkspace("cos-adopt-install");
+    const herdr = new FakeHerdr();
+    herdr.setWorkspaceRoot(ws.root);
+    const versions = path.join(ws.root, "bin", "versions");
+    fs.mkdirSync(versions, { recursive: true });
+    for (const version of ["2.1.333", "2.1.300"]) {
+      fs.writeFileSync(path.join(versions, version), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    }
+    fs.symlinkSync(path.join(versions, "2.1.333"), path.join(ws.root, "bin", "claude"));
+    const path0 = process.env.PATH;
+    process.env.PATH = `${path.join(ws.root, "bin")}:${path0 ?? ""}`;
+    registerProcFacts(herdr.procFacts());
+    const peers = boot(ws.runsDir(), herdr);
+    seedLaunch(peers.db);
+    try {
+      const pane = herdr.seedPane("main");
+      herdr.setPaneProcesses(pane, 500);
+      herdr.advanceTicks();
+      expect(await peers.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
+      await herdr.agentStart("cos", "claude", pane, 5_000);
+      // Updated between launch and adopt: another version in the same install.
+      herdr.setProc(901, { cwd: ws.root, comm: "claude", exe: path.join(versions, "2.1.300") });
+      expect(await peers.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toMatchObject({ kind: "adopted", pid: 901 });
+      // Removed after launch: the kernel keeps the path with " (deleted)".
+      peers.db.prepare("UPDATE agent SET pid = NULL WHERE role = 'cos'").run();
+      herdr.setProc(901, { exe: `${path.join(versions, "2.1.333")} (deleted)` });
+      expect(await peers.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toMatchObject({ kind: "adopted", pid: 901 });
+      // A claude outside the installation is never the CoS, however named.
+      peers.db.prepare("UPDATE agent SET pid = NULL WHERE role = 'cos'").run();
+      herdr.setProc(901, { exe: "/tmp/claude" });
+      expect(await peers.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toEqual({ kind: "none", pane: null, pid: null });
+    } finally {
+      process.env.PATH = path0;
+      registerProcFacts(null);
+      peers.db.close();
+      ws.cleanup();
     }
   });
 });

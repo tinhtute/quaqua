@@ -108,9 +108,9 @@ Write | Edit | MultiEdit | NotebookEdit)
   # A schedule, a wrapper or a shell that runs the text later: whitespace, a
   # newline, a quote, `(`, `$( `, a backtick or one of these wrappers before the
   # verb. `up([^a-zA-Z0-9_-]|$)` keeps `quaqua upgrade` and echoed prose out.
-  grep -Eq '(^|["'"'"'`(]|[;&|]|\n|\$\(|[$][(]|(env|setsid|nohup|sudo|exec|command|stdbuf|timeout|bash|sh|zsh|dash|fish|ksh)([[:space:]]|["'"'"'])|-[a-zA-Z]+[[:space:]]+["'"'"']*)[[:space:]]*(quaqua|call)[[:space:]]+(call[[:space:]]+)?(up([^a-zA-Z0-9_-]|$)|cos\.|["'"'"'\\]*\$)' <<<"$stdin" && hit="${hit:+$hit and }CoS start/adopt"
+  grep -Eq '(^|["'"'"'`(]|[;&|]|\\n|\$\(|[$][(]|(env|setsid|nohup|sudo|exec|command|stdbuf|timeout|bash|sh|zsh|dash|fish|ksh)([[:space:]]+-[a-zA-Z-]+)*[[:space:]]+["'"'"']*)[[:space:]]*(quaqua|call)[[:space:]]+(call[[:space:]]+)?(up([^a-zA-Z0-9_-]|$)|cos\.|["'"'"'\\]*\$)' <<<"$stdin" && hit="${hit:+$hit and }CoS start/adopt"
   # Stopping the daemon by signal is the same act as stopping its unit.
-  grep -Eq '(^|["'"'"'`(]|[;&|]|\n|\$\(|[$][(]|(env|setsid|nohup|sudo|exec|command|bash|sh|zsh)([[:space:]]|["'"'"'])|-[a-zA-Z]+[[:space:]]+["'"'"']*)[[:space:]]*(kill|pkill|killall)[^"|;\n]*(quaqua|dist/main\.js)[^"|;\n]*(daemon|main\.js)' <<<"$stdin" && hit="${hit:+$hit and }daemon kill"
+  grep -Eq '(^|["'"'"'`(]|[;&|]|\\n|\$\(|[$][(]|(env|setsid|nohup|sudo|exec|command|bash|sh|zsh)([[:space:]]+-[a-zA-Z-]+)*[[:space:]]+["'"'"']*)[^|;&]*(kill|pkill|killall)[^|;&]*(quaqua|dist/main\.js)[^|;&]*(daemon|main\.js)' <<<"$stdin" && hit="${hit:+$hit and }daemon kill"
   # The daemon unit: stopping, restarting or killing it is anh iu's, not a worker's.
   grep -Eq '(systemctl|launchctl).*(stop|restart|try-restart|reload-or-restart|kill|bootout|unload).*(quaqua-daemon|com\.quaqua\.daemon)|(systemctl|launchctl).*(quaqua-daemon|com\.quaqua\.daemon).*(stop|restart|kill|bootout|unload)' <<<"$stdin" &&
     hit="${hit:+$hit and }daemon unit control"

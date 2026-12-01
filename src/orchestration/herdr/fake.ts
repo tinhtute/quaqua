@@ -195,6 +195,11 @@ export class FakeHerdr implements HerdrClient {
     return pid;
   }
 
+  /** Every pane id with its tab label, so a test can name a pane after the fact. */
+  paneLabels(): Array<[string, string]> {
+    return this.order.filter((id) => this.panes.has(id)).map((id) => [id, this.tabs.get(this.panes.get(id)!) ?? ""]);
+  }
+
   /** Says who forked `pid`, so a caller's ancestry can be walked. */
   link(parent: number, child: number): void {
     this.parents.set(child, parent);
