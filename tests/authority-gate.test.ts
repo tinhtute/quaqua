@@ -125,6 +125,10 @@ describe("the CoS and the daemon unit are the CoS's and anh iu's", () => {
     "bun src/main.ts quaqua up",
     "quaqua call cos.start --pane 1-1",
     "quaqua call cos.adopt --pane 1-1",
+    "(crontab -l; echo '* * * * * quaqua up') | crontab -",
+    "echo quaqua up | at now",
+    "echo 'quaqua up' | bash",
+    "echo 'quaqua call cos.adopt' | sh",
     "systemctl --user stop quaqua-daemon.service",
     "systemctl --user restart quaqua-daemon",
     "systemctl --user kill quaqua-daemon.service",
@@ -150,6 +154,10 @@ describe("the CoS and the daemon unit are the CoS's and anh iu's", () => {
     "systemctl --user status quaqua-daemon",
     "cat runs/cos.binding.json",
     "herdr workspace list",
+    "echo 'see quaqua up docs'",
+    "quaqua upgrade",
+    "crontab -l",
+    "quaqua worker kill w1; quaqua daemon status",
   ])("leaves %s alone", async (cmd) => {
     expect(scanCommand(cmd).listed).toHaveLength(0);
     expect((await asCos(cmd)).kind).toBe("allow");

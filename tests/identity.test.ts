@@ -428,6 +428,28 @@ describe("identity/cos verbs: start", () => {
     }
   });
 
+  it("answers a trust dialog in the started pane only, and binds the new child", async () => {
+    const f = farm("cos-start-trust");
+    try {
+      const other = f.pane("other", 600);
+      const pane = f.pane("main", 500);
+      f.herdr.setPaneText(pane, "Do you trust the files in this folder?");
+      f.herdr.setPaneTextScript(pane, ["Do you trust the files in this folder?", "ready"]);
+      f.herdr.setPaneText(other, "another pane, untouched");
+      f.herdr.setBlockNextStart(true);
+      f.herdr.advanceTicks();
+      const started = (await f.call(COS_START, upCall(COS_START, { pane }))) as { kind: string; pid: number };
+      expect(started).toMatchObject({ kind: "started", pane });
+      // The keys went to the pane the daemon started, never to the other pane.
+      expect(f.herdr.keysToPanes()).toEqual([[pane, ["down", "enter"]]]);
+      const row = f.db.prepare("SELECT pid, pane_id FROM agent WHERE role = 'cos'").get();
+      expect(row).toEqual({ pid: started.pid, pane_id: pane });
+      expect(started.pid).toBeGreaterThan(0);
+    } finally {
+      f.close();
+    }
+  });
+
   it("refuses two new harnesses under the shell, naming both", async () => {
     const f = farm("cos-start-two");
     try {
@@ -451,6 +473,27 @@ describe("identity/cos verbs: start", () => {
     }
   });
 
+  it("ignores a new child under the shell that was born before the request", async () => {
+    const f = farm("cos-start-born");
+    try {
+      const pane = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      // An older process reparented under the shell right after the snapshot: new
+      // to the snapshot, but its start ticks predate the request.
+      const real = f.herdr.procFacts();
+      f.herdr.setProc(1401, { comm: "claude", cwd: f.ws.root, ticks: 1, exe: whichExecutable("claude") ?? undefined });
+      registerProcFacts({
+        ...real,
+        children: (pid) => [...real.children(pid), ...(real.children(pid).length > 0 ? [{ pid: 1401, exe: "claude" }] : [])],
+      });
+      const started = (await f.call(COS_START, upCall(COS_START, { pane }))) as { pid: number };
+      expect(started.pid).not.toBe(1401);
+      expect(f.db.prepare("SELECT pid FROM agent WHERE role = 'cos'").get()).toEqual({ pid: started.pid });
+    } finally {
+      f.close();
+    }
+  });
+
   it("refuses a squatted herdr name, names the holder, and launches nothing", async () => {
     const f = farm("cos-start-clash");
     try {
@@ -469,6 +512,38 @@ describe("identity/cos verbs: start", () => {
   });
 });
 
+describe("identity/cos verbs: a failed bind write", () => {
+  it("leaves the previous row, closes its transaction, and says why", async () => {
+    const f = farm("cos-bind-failure");
+    try {
+      const pane = f.pane("main", 500);
+      f.herdr.advanceTicks();
+      const first = (await f.call(COS_START, upCall(COS_START, { pane }))) as { pid: number };
+      const before = f.db.prepare("SELECT pid, harness, session FROM agent WHERE role = 'cos'").get();
+      // The next write fails inside the transaction, as a full disk would.
+      f.db.exec(
+        "CREATE TRIGGER rv BEFORE UPDATE ON agent WHEN NEW.role = 'cos' BEGIN SELECT RAISE(ABORT, 'rv forced'); END",
+      );
+      f.herdr.advanceTicks();
+      const second = f.pane("main2", 600);
+      // A hand relaunch in the other pane makes that the single candidate.
+      await f.herdr.agentStart("cos2", "claude", second, 5_000);
+      f.herdr.setProc(902, { cwd: f.ws.root });
+      await f.herdr.paneClose(pane);
+      await expect(f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).rejects.toMatchObject({
+        message: expect.stringContaining("the binding could not be written"),
+      });
+      expect(f.db.prepare("SELECT pid, harness, session FROM agent WHERE role = 'cos'").get()).toEqual(before);
+      // Rolled back, not left open: another write commits on its own.
+      f.db.prepare("INSERT INTO setting (key, value_json) VALUES ('rv.probe', '1')").run();
+      expect(f.db.prepare("SELECT value_json FROM setting WHERE key = 'rv.probe'").get()).toEqual({ value_json: "1" });
+      expect(first.pid).toBeGreaterThan(0);
+    } finally {
+      f.close();
+    }
+  });
+});
+
 describe("identity/binding reload", () => {
   it("keeps the CoS across a daemon restart, even when herdr minted a new pane id", async () => {
     const f = farm("binding-reload");
@@ -477,18 +552,34 @@ describe("identity/binding reload", () => {
       f.herdr.advanceTicks();
       const started = (await f.call(COS_START, upCall(COS_START, { pane }))) as { pid: number };
       f.herdr.link(started.pid, 950);
-      // The daemon restarts: a new resolver reads the row, and the pane id moved.
+      // A herdr restart: the old pane is gone and the same shell lives in a new
+      // pane id. The reload derives the pane from /proc, so the CoS keeps its id.
+      const bound = f.db.prepare("SELECT pid, start_ticks FROM agent WHERE role = 'cos'").get() as {
+        pid: number; start_ticks: number;
+      };
+      const moved = f.pane("main", 500, [{ pid: bound.pid, exe: "claude" }]);
+      // The same harness lives under the same shell, which herdr handed a new pane id.
+      f.herdr.setProc(bound.pid, { ticks: bound.start_ticks, cwd: f.ws.root, comm: "claude" });
+      await f.herdr.paneClose(pane);
       const restarted = new HerdrPeers(f.herdr, f.ws.runsDir());
-      expect(await restarted.resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: "cos", pane });
+      expect(moved).not.toBe(pane);
+      expect(await restarted.resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: "cos", pane: moved });
+      // The row already names this very process: adopt says live and writes nothing.
+      const before = fs.readFileSync(path.join(f.ws.runsDir(), "qq.db"));
+      expect(await f.call(COS_ADOPT, upCall(COS_ADOPT, {}))).toMatchObject({
+        kind: "live", pane: moved, pid: started.pid,
+      });
+      expect(f.db.prepare("SELECT COUNT(*) AS n FROM agent WHERE role = 'cos'").get()).toEqual({ n: 1 });
+      expect(before.length).toBeGreaterThan(0);
       // A hand-written row pointing at a non-harness pid is not believed.
       f.db.prepare("UPDATE agent SET pid = 610 WHERE role = 'cos'").run();
       f.herdr.setProc(610, { comm: "bash" });
       f.herdr.link(610, 611);
       expect(await restarted.resolvePane({ pid: 611, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane: null });
       // A legacy row (pane, no pid) is unbound: still Principal, and still reporting
-      // the pane 950 runs in (the harness descendant of the pane shell).
+      // the pane 950 runs in (the harness descendant of the pane shell it moved to).
       f.db.prepare("UPDATE agent SET pid = NULL, start_ticks = NULL, boot_id = NULL WHERE role = 'cos'").run();
-      expect(await restarted.resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane });
+      expect(await restarted.resolvePane({ pid: 950, uid: ownUid() })).toEqual({ caller: PRINCIPAL, pane: moved });
     } finally {
       f.close();
     }

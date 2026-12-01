@@ -302,6 +302,11 @@ export class FakeHerdr implements HerdrClient {
     this.text.set(pane, content);
   }
 
+  /** Successive pane reads, so a test can model a dialog that is answered. */
+  setPaneTextScript(pane: string, content: readonly string[]): void {
+    this.textScript.set(pane, [...content]);
+  }
+
   setBlockNextStart(block: boolean): void {
     this.blockNextStart = block;
   }
@@ -671,7 +676,6 @@ export class FakeHerdr implements HerdrClient {
     if (canned) return canned;
     if (!this.panes.has(pane)) return Reply.err("not_found");
     this.paneKeys.push([pane, [...keys]]);
-    if (keys.includes("enter")) this.sessions.has(pane);
     return Reply.ok(JSON.stringify({ result: { ok: true } }));
   }
 

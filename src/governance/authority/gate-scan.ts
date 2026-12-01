@@ -415,17 +415,30 @@ function checkWords(words: readonly string[], depth: number, deep: boolean, flat
   return f;
 }
 
+/** A quaqua CoS verb anywhere in a text: `up`, `call cos.*` or a `$`-built verb. */
+const cosText = /(?:^|[^\w-])(?:quaqua|call)\s+(?:call\s+)?(?:up(?:[^a-zA-Z0-9_-]|$)|cos\.|["']*\$)/;
+/** A shell that would run text handed to it. */
+const pipeToShell = /\|\s*(?:\S*\/)?(?:bash|sh|zsh|dash|ksh|fish|ash)\b/;
+
 export function scanCommand(command: string, depth = 0, deep = true): Scan {
   if (depth > 32) return blocked(PANE);
   const f = empty();
   // A literal signal aimed at this daemon, even through `$(pgrep …)`: a caller
   // never stops the daemon, and no tokenization should be able to hide it.
-  if (/(?:^|[^\w-])(?:kill|pkill|killall)[^\n]*\bquaqua\b[^\n]*\bdaemon\b/.test(command)
-      || /(?:^|[^\w-])(?:kill|pkill|killall)[^\n]*dist\/main\.js[^\n]*\bdaemon\b/.test(command)) {
+  if (/(?:^|[^\w-])(?:kill|pkill|killall)[^;\n&|]*\bquaqua\b[^;\n&|]*\bdaemon\b/.test(command)
+      || /(?:^|[^\w-])(?:kill|pkill|killall)[^;\n&|]*dist\/main\.js[^;\n&|]*\bdaemon\b/.test(command)) {
     add(f, act(Action.DbWrite, UNIT));
   }
   const { commands, redirects, indeterminate } = scanShell(command);
   if (indeterminate) return blocked(PANE);
+  // A schedule runs the text later, with no pane and no harness ancestor, and a
+  // pipe into a shell runs it now: both are the same ask as typing it. Read from
+  // the whole text, because the text is the argument, not a command word.
+  if (cosText.test(command)) {
+    const words = command.split(/[^\w-]+/).filter(Boolean);
+    const scheduled = words.some((w) => /^(crontab|at|batch)$/.test(w));
+    if (scheduled || pipeToShell.test(command)) add(f, act(Action.DbWrite, COS));
+  }
   let cd: Target;
   for (const seg of commands) {
     const i = commandIndex(seg), base = i < 0 ? "" : basename(seg[i]!);

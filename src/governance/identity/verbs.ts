@@ -11,6 +11,7 @@ import { agentRowsOn, openAgentOn, parentPid, paneAgentSession } from "./peer.js
 import {
   isHarness,
   procFacts,
+  rowBinding,
   writeRowBinding,
   unsupportedPlatform,
   type Child,
@@ -268,6 +269,9 @@ export async function adoptCos(deps: CosVerbDeps, req: CosRequest): Promise<Json
     );
   }
   const only = candidates[0]!;
+  // The run the daemon already bound is this very process: say live, write nothing.
+  const held = rowBinding(deps.db);
+  if (held !== null && held.pid === only.pid) return { kind: "live", pane: only.pane, pid: only.pid } satisfies Started;
   const session = await paneSessionOf(deps.herdr, only.pane);
   bindRow(deps, COS_ADOPT, bindingOf(deps, only.pane, only.pid, launch, session));
   return { kind: "adopted", pane: only.pane, pid: only.pid } satisfies Started;
@@ -331,7 +335,11 @@ export async function startCos(deps: CosVerbDeps, req: CosRequest): Promise<Json
   try {
     fresh = await newHarness(deps, shell, before, born, launch);
   } catch (err) {
-    throw refuse(COS_START, `${message(err)}. The daemon launched a '${launch.herdr_kind}' in pane ${pane}; it is bound to nothing — quit it there and run \`quaqua up\``);
+    throw refuse(
+      COS_START,
+      `${message(err)}. The daemon launched a '${launch.herdr_kind}' in pane ${pane}; it is bound to nothing — ` +
+        `the next \`quaqua up\` adopts it there, or quit it in the pane first`,
+    );
   }
   const session = await paneSessionOf(deps.herdr, pane);
   bindRow(deps, COS_START, bindingOf(deps, pane, fresh, launch, session));

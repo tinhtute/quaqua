@@ -256,8 +256,6 @@ export function verifyReload(
   if (cwd === null || cwd !== root) {
     return { live: false, why: `pid ${binding.pid} runs in ${cwd ?? "no directory"}, not the workspace root ${root}`, paneId: null };
   }
-  const shellTicks = proc.startTicks(binding.pid);
-  if (shellTicks === null) return { live: false, why: `pid ${binding.pid} is gone`, paneId: null };
   const pane = parentPane(binding.pid, paneOfShell, proc);
   if (pane === null) {
     return { live: false, why: `pid ${binding.pid} was not started by a herdr pane shell`, paneId: null };
@@ -314,12 +312,4 @@ export function writeRowBinding(db: DatabaseSync, binding: CosBinding): void {
     "INSERT INTO agent (name, role, started_ms, pane_id, harness, pid, start_ticks, boot_id, session) " +
       "VALUES ('cos', 'cos', ?, ?, ?, ?, ?, ?, ?)",
   ).run(Date.now(), binding.paneId, binding.harness, binding.pid, binding.startTicks, binding.bootId, binding.session);
-}
-
-/** Clears the binding columns of the open `cos` row (the daemon starts unbound). */
-export function clearRowBinding(db: DatabaseSync): void {
-  db.prepare(
-    "UPDATE agent SET pid = NULL, start_ticks = NULL, boot_id = NULL, session = NULL " +
-      "WHERE role = 'cos' AND ended_ms IS NULL",
-  ).run();
 }

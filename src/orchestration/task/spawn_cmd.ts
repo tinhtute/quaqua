@@ -303,7 +303,7 @@ export async function runLead(ctx: Ctx, args: readonly string[]): Promise<LeadSp
   const readyEnv = process.env.QQ_LEAD_READY_MS ?? "";
   const ms = (/^\+?[0-9]+$/.test(readyEnv) && uint(Number(readyEnv))) || 300_000;
   if (!(await ctx.herdr.agentWait(name, ["idle", "done"], ms).catch(() => undefined))?.ok) {
-    fail(`lead '${name}' was spawned but not ready within ${ms} ms; send its brief yourself: \`herdr agent prompt ${name} "<brief>"\``);
+    fail(`lead '${name}' was spawned but not ready within ${ms} ms; send its brief yourself: \`quaqua worker prompt ${name} "<brief>"\``);
   }
   const prompt = async (text: string) => {
     const { landing } = await promptLanded(ctx.herdr, name, text);

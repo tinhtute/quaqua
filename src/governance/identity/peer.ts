@@ -465,10 +465,9 @@ export class HerdrPeers implements PeerResolver {
       ? { live: false, paneId: null }
       : verifyReload(binding, (shell) => owned.find((o) => o.shell === shell)?.id ?? null, this.root(), this.proc);
     if (binding !== null && reload.live && reload.paneId !== null) {
-      const pane = owned.find((o) => o.id === reload.paneId);
-      // The kernel proof: the bound pid is in this caller's ancestry, and so is
-      // the pane's shell, which is what put that pid in that pane.
-      if (chain.includes(binding.pid) && pane?.shell != null && chain.includes(pane.shell)) {
+      // The kernel proof: the bound pid is in this caller's ancestry. The pane is
+      // derived from that pid's parent, so a chain holding the pid holds its shell.
+      if (chain.includes(binding.pid)) {
         // A pane the engine placed another agent in stays that agent: a binding
         // that names a worker's pane cannot promote the worker to the CoS.
         const db = this.openRuns();
