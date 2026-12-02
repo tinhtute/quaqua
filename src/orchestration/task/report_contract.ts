@@ -62,9 +62,27 @@ export function disputes(text: string): boolean {
   return false;
 }
 
+const OUTCOME_WORDS: ReadonlySet<string> = new Set(OUTCOME_VALUES);
+
+function outcomeLine(text: string): string | undefined {
+  return text.split(/\r?\n/).find((line) => line.startsWith(OUTCOME_FIELD)
+    && OUTCOME_WORDS.has(line.slice(OUTCOME_FIELD.length).trim().split(/\s+/u)[0] ?? ""));
+}
+
 export function wellFormed(text: string): boolean {
-  return verdictLine(text) !== undefined || text.split(/\r?\n/).some((line) =>
-    line.startsWith(OUTCOME_FIELD) || (line.startsWith("## ") && line.includes(LESSONS_HEADING)));
+  return verdictLine(text) !== undefined || outcomeLine(text) !== undefined;
+}
+
+const clip = (text: string): string => text.length > 80 ? `${text.slice(0, 79)}…` : text;
+
+/** The diagnostic a refused report reaches its caller with: the path, the rule it broke, the next action. */
+export function reportRefusal(input: { name: string; report: string; text: string }): string {
+  const first = input.text.split(/\r?\n/).find((line) => line.trim() !== "")?.trim();
+  const found = first === undefined ? "an empty file" : `first line '${clip(first)}'`;
+  return `report ${input.report} has ${found}, not the required Outcome line; `
+    + `rule (report skeleton, first line at column 1): '${reportSkeleton().split("\n")[0]!}'; `
+    + `next: rewrite line 1 of ${input.report} in that form, then re-read it with `
+    + `\`worker prompt ${input.name} --resume\` — a refused report is not a finished run`;
 }
 
 export function parseVerdict(text: string): number {
