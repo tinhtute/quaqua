@@ -13,7 +13,7 @@ import { CliHerdr, promptLanded, type HerdrClient } from "../herdr/index.js";
 import { watchdogCase } from "../../governance/memory/journal.js";
 import type { JsonValue } from "../../core/rpc/index.js";
 import type { ErrorShape } from "./deps.js";
-import { reportAsk, wellFormed } from "./report_contract.js";
+import { reportAsk, reportRefusal, wellFormed } from "./report_contract.js";
 
 export const DEFAULT_BUDGET_SEC = 2700;
 export const MAX_SEC = 7200;
@@ -622,6 +622,9 @@ export async function promptRun(
     deps.writeDeathStub(runs, name, exit, tail);
   }
   watchdogCase(runs, name, exit);
+  if (exit === Exit.MalformedReport) {
+    throw new CliError(exit, `WATCHDOG exit=${exit} | name=${name} | ${reportRefusal({ name, report, text: read(report) ?? "" })}`);
+  }
   throw new CliError(exit, `WATCHDOG exit=${exit} | name=${name}`);
 }
 
