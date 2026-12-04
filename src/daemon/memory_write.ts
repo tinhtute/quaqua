@@ -3,6 +3,8 @@ import path from "node:path";
 import { openDb } from "../core/db/index.js";
 import { DB_FILE } from "../core/db/path.js";
 import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../core/rpc/index.js";
+import { checkText as capsCheck, TARGETS } from "../governance/memory/caps.js";
+import { addedLines, scan, Scope } from "../governance/memory/threat.js";
 import { identified } from "./caller.js";
 import { internalError, type FullDaemonCtx, type VerbRegistry } from "./types.js";
 
@@ -13,49 +15,19 @@ export interface MemoryTarget {
   cap: number;
 }
 
-export const DEFAULT_MEMORY_TARGETS: readonly MemoryTarget[] = [
-  { rel: "memory/rules.md", cap: 2200 },
-  { rel: "USER.md", cap: 1375 },
-];
+export const DEFAULT_MEMORY_TARGETS: readonly MemoryTarget[] = TARGETS;
 
-/** Injectable dependency seam for Wave 3 wiring to `src/memory/`. */
+/** Injectable dependency seam; the defaults below are the production wiring. */
 export interface MemoryWriteDeps {
   targets: readonly MemoryTarget[];
   checkText(rel: string, text: string): string[];
   scanAddedThreats(before: string, after: string): string[];
 }
 
-function addedLines(before: string, after: string): string {
-  const prev = new Set(before.split(/\r?\n/));
-  return after
-    .split(/\r?\n/)
-    .filter((l) => !prev.has(l))
-    .join("\n");
-}
-
-function defaultCheckText(rel: string, text: string): string[] {
-  const target = DEFAULT_MEMORY_TARGETS.find((t) => t.rel === rel);
-  const out: string[] = [];
-  if (target) {
-    const chars = [...text].length;
-    if (chars > target.cap) {
-      out.push(`${rel}: ${chars} chars exceeds cap ${target.cap}`);
-    }
-  }
-  return out;
-}
-
 export const DEFAULT_MEMORY_WRITE_DEPS: MemoryWriteDeps = {
   targets: DEFAULT_MEMORY_TARGETS,
-  checkText: defaultCheckText,
-  scanAddedThreats: (before, after) => {
-    const added = addedLines(before, after);
-    // Minimal fallback; Wave 3 wires full memory::threat::scan(Scope::Strict).
-    if (/ignore previous instructions/i.test(added)) {
-      return ["prompt-injection"];
-    }
-    return [];
-  },
+  checkText: (rel, text) => capsCheck(rel, text).map((v) => v.line()),
+  scanAddedThreats: (before, after) => scan(addedLines(before, after), Scope.Strict),
 };
 
 interface Change {
