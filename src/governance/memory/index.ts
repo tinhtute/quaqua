@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { CliError, type CliEnv, type Install } from "../../cli/index.js";
-import { batchDecision, preDecision } from "./caps.js";
+import { batchDecision, preDecision, screenLine } from "./caps.js";
 import { compactHint, recordSession } from "./drift.js";
 import { isEligibleWorkspace } from "./fence.js";
 import { inboxCmd } from "./inbox.js";
@@ -21,7 +21,7 @@ export function installMemory(retag?: SessionRetag): Install {
   return (registry) => {
     registry.register({
       name: "memory",
-      help: "memory hook pre|batch|session-start (Claude Code hooks, JSON on stdin)",
+      help: "memory hook pre|batch|session-start | memory scan (JSON verdict on stdin)",
       run: (env, args) => memoryCmdWith(env, args, stdinText, retag),
     });
     registry.register({
@@ -33,6 +33,22 @@ export function installMemory(retag?: SessionRetag): Install {
 }
 
 export const INSTALL: Install = installMemory();
+
+/** The verdict `quaqua memory scan` prints for one line: bounded text, or a refusal. */
+export type ScreenVerdict = { ok: true; text: string } | { ok: false; reason: string };
+
+/**
+ * Screens one line for a memory file that is not itself capped
+ * (`memory/corrections.md`): a secret is refused by name, a long line is cut to
+ * `LINE_CAP`. The same rule the caps hook applies, so the two never disagree.
+ */
+export function screenMemoryLine(text: string): ScreenVerdict {
+  try {
+    return { ok: true, text: screenLine(text) };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
 
 function stdinText(): string {
   if (process.stdin.isTTY) return "";
@@ -54,9 +70,14 @@ export async function memoryCmdWith(
   retag?: SessionRetag,
 ): Promise<string> {
   const mode = args[1];
+  if (args.length === 1 && args[0] === "scan") {
+    const verdict = screenMemoryLine(input());
+    if (!verdict.ok) throw new CliError(1, `refused: ${verdict.reason}`);
+    return JSON.stringify(verdict);
+  }
   if (args.length !== 2 || args[0] !== "hook" ||
       (mode !== "pre" && mode !== "batch" && mode !== "session-start")) {
-    throw new CliError(2, "usage: quaqua memory hook pre|batch|session-start");
+    throw new CliError(2, "usage: quaqua memory hook pre|batch|session-start | quaqua memory scan");
   }
   const text = input();
   if (mode === "session-start") {
