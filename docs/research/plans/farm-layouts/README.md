@@ -4,7 +4,19 @@
 its own layout (slp, lead-peer, advisor, dual-lens, council, user-defined), with
 `can_spawn` / `can_prompt` / depth enforced at the verbs quaqua mediates.
 
-**Status: ready.** `quaqua-tidy` done and PR #113 merged (2026-10-23); P0 brief for a fresh
+> **Status: superseded (2026-12-04).** This plan set was written for the Rust engine, removed in
+> `8816a7cd`. It is history, not a to-do list; do not execute it.
+>
+> Landed under TypeScript names:
+> - P0 CoS token: `src/governance/identity/index.ts` (`retagCos`)
+> - P4 `can_spawn` / `can_prompt` gate: `src/governance/authority/policy.ts`
+> - P5 mail store: `src/workspace/bus/`
+> - Per-worker cost row: `src/orchestration/run/capture.ts`
+>
+> Built in Rust, not ported: P1 layout model, P3 shadow gate, P7 freeze and `config migrate`,
+> P8 council (`src/governance/config/parse.ts` lists `taskforce` as `NOT_PORTED`).
+
+**Former status: ready.** `quaqua-tidy` done and PR #113 merged (2026-10-23); P0 brief for a fresh
 session: [`p0-kickoff.md`](p0-kickoff.md). Phases P0–P8 ship independently, in order: P0 (identity + depth) → P1
 (`layout/` model, read-only `show`/`why`) → P2 (bus foundation) → P3 (gate in shadow) → P4 (gate
 enforced) → P5 (mail) → P6 (consumers) → P7 (freeze + `config migrate`) → P8 (user layouts,

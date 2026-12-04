@@ -1,5 +1,7 @@
 # Shared team metrics: one cost/time row per worker (issue #47 P3, #48)
 
+> **Superseded (2026-12-04).** History, not a to-do list: written for the removed Rust engine. See [`README.md`](README.md) for what landed in TypeScript and what was not ported.
+
 Related: [`plan.md`](plan.md) · [`design.md`](design.md) (§D `farm_events`) · [`event-monitor.md`](event-monitor.md) · [`README.md`](README.md)
 
 > **Folded into farm-layouts.** The per-worker metric row lands in `farm_events` in

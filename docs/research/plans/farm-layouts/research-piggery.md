@@ -1,5 +1,7 @@
 # piggery vs quaqua — layout manifest, gate, mail, events
 
+> **Superseded (2026-12-04).** History, not a to-do list: written for the removed Rust engine. See [`README.md`](README.md) for what landed in TypeScript and what was not ported.
+
 Related: [`plan.md`](plan.md) · [`design.md`](design.md) (§A–§D, D1–D9) · [`README.md`](README.md)
 
 > **Correction (CoS, 2026-10-23).** `max_workers_per_orchestrator` **is** enforced:

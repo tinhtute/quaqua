@@ -1,5 +1,7 @@
 # Farm layouts — P0 kickoff brief
 
+> **Superseded (2026-12-04).** History, not a to-do list: written for the removed Rust engine. See [`README.md`](README.md) for what landed in TypeScript and what was not ported.
+
 Paste into a fresh session at the engine repo root: `Read docs/research/plans/farm-layouts/p0-kickoff.md and execute it.`
 
 Goal: ship P0 — identity + depth plumbing (design.md rollout table) plus the CoS marker and pane protection (plan.md addendum) — on branch `quaqua/farm-p0` from latest `main`.

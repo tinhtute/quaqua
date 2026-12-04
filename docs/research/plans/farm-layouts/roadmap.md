@@ -1,5 +1,7 @@
 # Farm layouts — delivery roadmap
 
+> **Superseded (2026-12-04).** History, not a to-do list: written for the removed Rust engine. See [`README.md`](README.md) for what landed in TypeScript and what was not ported.
+
 CoS dispatches; three Leads run lanes; anh iu approves at four checkpoints. Target: ~6–7 working days.
 
 ## Token key decision (wave 0, 2026-10-24)
