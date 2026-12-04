@@ -1,5 +1,7 @@
 # Team event-driven monitor — quaqua watch + status (central log/metrics cho CoS & Lead)
 
+> **Superseded (2026-12-04).** History, not a to-do list: written for the removed Rust engine. See [`README.md`](README.md) for what landed in TypeScript and what was not ported.
+
 Related: [`plan.md`](plan.md) · [`design.md`](design.md) (§D, P2+P6) · [`metrics.md`](metrics.md) · [`README.md`](README.md)
 
 > **Folded into farm-layouts.** `quaqua watch` / `quaqua status` and the event consumers below are

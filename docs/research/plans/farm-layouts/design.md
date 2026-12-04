@@ -1,5 +1,7 @@
 # quaqua layouts, runtime gate, mail, events — design
 
+> **Superseded (2026-12-04).** History, not a to-do list: written for the removed Rust engine. See [`README.md`](README.md) for what landed in TypeScript and what was not ported.
+
 Related: [`plan.md`](plan.md) (decisions + P0 addendum) · [`research-piggery.md`](research-piggery.md) (piggery evidence) · [`event-monitor.md`](event-monitor.md) (absorbed by §D / P2+P6) · [`metrics.md`](metrics.md) (absorbed by §D `farm_events`) · index [`README.md`](README.md)
 
 Design only. Nothing in `~/Lab/quaqua` or `~/quaqua` was edited except this report. Line citations are

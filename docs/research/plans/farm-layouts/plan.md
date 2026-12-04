@@ -1,8 +1,10 @@
 ---
-status: ready (tidy done, #113 merged 2026-10-23; P0 brief: p0-kickoff.md)
+status: superseded 2026-12-04, see README.md (was: ready, tidy done, #113 merged 2026-10-23; P0 brief: p0-kickoff.md)
 lane: high-risk
 ---
 # Farm layouts — layout manifest, runtime gate, mail, events
+
+> **Superseded (2026-12-04).** History, not a to-do list: written for the removed Rust engine. See [`README.md`](README.md) for what landed in TypeScript and what was not ported.
 
 Goal: one CoS for the whole workspace drives N teams (one `<slug>-lead` per slug), each team on its own layout (slp, lead-peer, advisor, dual-lens, council, user-defined), with `can_spawn`/`can_prompt`/depth enforced at the verbs quaqua mediates.
 
