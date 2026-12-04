@@ -87,6 +87,20 @@ it("reuses a live agent and warns on focus failures without attaching from a pan
   expect(host.attach).not.toHaveBeenCalled();
 });
 
+it("names a recorded session the CoS did not come up on and takes the fresh one it started", async () => {
+  const { host, daemon } = hosts();
+  // The daemon drops a resume the harness would not take and starts fresh in the
+  // same pane; `up` is the one that has to say which id was left behind.
+  daemon.cosStart.mockResolvedValueOnce({ kind: "started", pane: "p1", pid: 42 });
+  expect(await up(host, daemon)).toBe("fresh");
+  expect(daemon.cosStart).toHaveBeenCalledTimes(1);
+  expect(daemon.cosStart).toHaveBeenCalledWith("p1", "old");
+  const said = host.line.mock.calls.map(([line]) => line as string)
+    .filter((line) => line.includes("recorded session old"));
+  expect(said).toHaveLength(1);
+  expect(said[0]).toContain("starting fresh in pane p1");
+});
+
 it("asks the daemon for the recorded session once and takes its answer", async () => {
   const { host, daemon } = hosts();
   daemon.cosStart.mockResolvedValueOnce({ kind: "resumed", pane: "p1", pid: 42 });
