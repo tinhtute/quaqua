@@ -134,6 +134,8 @@ function seedLaunch(db: ReturnType<typeof openDb>): void {
 class ResumeRefused extends FakeHerdr {
   refusals = 0;
   shell = 0;
+  /** Every readiness window herdr was handed, in the order the attempts asked. */
+  windows: number[] = [];
   constructor(readonly mode: "refuses" | "leaves-two") { super(); }
 
   override async agentStart(
@@ -143,6 +145,7 @@ class ResumeRefused extends FakeHerdr {
     timeoutMs: number,
     argv: readonly string[] = [],
   ): Promise<Reply> {
+    this.windows.push(timeoutMs);
     if (!argv.includes("--resume")) return super.agentStart(name, kind, pane, timeoutMs, argv);
     this.refusals += 1;
     if (this.mode === "refuses") {
@@ -709,6 +712,40 @@ describe("identity/cos verbs: start", () => {
       expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
     } finally {
       f.close();
+    }
+  });
+
+  it("gives a recorded session a short window and the fresh retry the full one", async () => {
+    // The window a start gets when no session is recorded is the full one.
+    const plain = new ResumeRefused("refuses");
+    const one = farm("cos-start-window-full", plain);
+    let full: number;
+    try {
+      const pane = one.pane("main", 500);
+      plain.shell = 500;
+      one.herdr.advanceTicks();
+      await startCos(startDeps(one, plain), upCall(COS_START, { pane }) as never);
+      full = plain.windows[0]!;
+    } finally {
+      one.close();
+    }
+    // A recorded id herdr will not take spends the whole window looking for a
+    // readiness that never comes, so the first attempt gets less of one than a
+    // fresh start does; the retry is a fresh start and keeps the full window.
+    const refusal = new ResumeRefused("refuses");
+    const two = farm("cos-start-window-resume", refusal);
+    try {
+      const pane = two.pane("main", 500);
+      refusal.shell = 500;
+      two.herdr.advanceTicks();
+      const started = (await startCos(startDeps(two, refusal),
+        upCall(COS_START, { pane, resume: "gone" }) as never)) as { kind: string };
+      expect(started.kind).toBe("started");
+      expect(refusal.windows).toHaveLength(2);
+      expect(refusal.windows[0]!).toBeLessThan(full);
+      expect(refusal.windows[1]!).toBe(full);
+    } finally {
+      two.close();
     }
   });
 });

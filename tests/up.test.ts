@@ -230,6 +230,41 @@ it("installs the harness hook before it asks the daemon to start, and names what
   expect(missing.daemon.cosStart).not.toHaveBeenCalled();
 });
 
+it("states, in seconds, the whole wait a start is given: the recorded session and the retry both", async () => {
+  const { host, daemon } = hosts();
+  daemon.cosStart.mockResolvedValueOnce({ kind: "started", pane: "p1", pid: 42 });
+  expect(await up(host, daemon)).toBe("fresh");
+  const said = host.line.mock.calls.map(([line]) => line as string)
+    .filter((line) => line.includes("waiting up to"));
+  expect(said).toHaveLength(1);
+  const seconds = Number(/waiting up to (\d+)s for it/.exec(said[0]!)?.[1]);
+  // The number is the deadline the client itself waits on: two harness launches, and
+  // the backstop past each window, so a retry that binds the CoS is still awaited.
+  expect(seconds * 1000).toBeGreaterThan(2 * 60_000);
+});
+
+it("keeps its RPC client waiting past the default deadline for a CoS start", async () => {
+  const ws = new TestWorkspace("up-cos-deadline");
+  try {
+    const seen: Array<{ verb: string; timeoutMs?: number }> = [];
+    const svc = new ServiceHost(ws.runsDir(), undefined, undefined, undefined,
+      async (_env, verb, _args, options) => {
+        seen.push({ verb, timeoutMs: options?.timeoutMs });
+        return verb === COS_START ? { kind: "started", pane: "p1", pid: 42 } : "pong";
+      });
+    expect(await svc.cosStart("p1", "gone")).toMatchObject({ kind: "started", pane: "p1" });
+    await svc.ping();
+    // A recorded id the harness will not take costs the daemon two launch attempts,
+    // each bounded by a 60 s herdr window and by the backstop past it. The default
+    // 30 s deadline abandons the call while the daemon is still on the first.
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!).toMatchObject({ verb: COS_START });
+    expect(seen[0]!.timeoutMs ?? 0).toBeGreaterThan(2 * 60_000);
+    // Every other verb keeps the deadline the RPC layer itself holds.
+    expect(seen[1]!.timeoutMs).toBeUndefined();
+  } finally { ws.cleanup(); }
+});
+
 it("adopts a CoS that has been running unbound and says so in one line", async () => {
   const { host, daemon } = hosts();
   host.cosPane.mockReturnValue({ pane: "p1", live: true });
