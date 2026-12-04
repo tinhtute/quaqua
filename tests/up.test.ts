@@ -185,6 +185,22 @@ it("selects a tagged or matching recorded CoS pane ahead of fallback tab order, 
   expect(agentInPaneJson(lists().agents, "p2")).toMatchObject({ name: null, status: "idle", session: "old" });
 });
 
+it("keeps a lead's pane and a worker's pane away from the CoS, and names both when none is left", () => {
+  const pane = (id: string, tab: string, role?: string) => ({
+    pane_id: id, workspace_id: "w1", tab_id: tab, tokens: role === undefined ? {} : { grid_role: role },
+  });
+  const lists = (panes: ReturnType<typeof pane>[]) => ({
+    panes: JSON.stringify({ result: { panes } }),
+    tabs: '{"result":{"tabs":[{"tab_id":"w1:t1"},{"tab_id":"w1:t2"}]}}',
+    agents: '{"result":{"agents":[]}}',
+  });
+  // The lead sits in the first tab, so tab order alone would hand it the CoS.
+  expect(cosPane(lists([pane("p1", "w1:t1", "lead"), pane("p2", "w1:t2")]), "w1"))
+    .toEqual({ pane: "p2", live: false });
+  expect(() => cosPane(lists([pane("p1", "w1:t1", "lead"), pane("p2", "w1:t2", "worker")]), "w1"))
+    .toThrow("grid_role=worker|lead");
+});
+
 it("installs the harness hook before it asks the daemon to start, and names what a failed start was missing", async () => {
   const { host, daemon } = hosts();
   host.prepare.mockReturnValue("/scratch/farm/.qq/pi-gate.ts");
