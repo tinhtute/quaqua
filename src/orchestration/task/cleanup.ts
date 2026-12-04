@@ -97,11 +97,15 @@ function recordedRepo(runs: string, name: string): string | undefined {
     return repo === "" ? undefined : repo;
   } catch { return undefined; }
 }
-/** A recorded path only counts when a project row already names that same repo. */
+/**
+ * A recorded path only counts when a project row already names that same repo. The answer is the real
+ * path, not the row's spelling: an alias row (a symlink in another directory) matches the same repo,
+ * and its dirname would put the worktree somewhere the worker never was.
+ */
 function registeredRepo(db: DatabaseSync, candidate: string): string | undefined {
   const want = canon(candidate);
   for (const { repo_path } of db.prepare("SELECT repo_path FROM project").all()) {
-    if (typeof repo_path === "string" && repo_path !== "" && canon(repo_path) === want) return repo_path;
+    if (typeof repo_path === "string" && repo_path !== "" && canon(repo_path) === want) return want;
   }
   return undefined;
 }
@@ -122,9 +126,26 @@ function removeSidecars(runs: string, name: string): void {
     for (const file of fs.readdirSync(runs)) if (file.startsWith(`.${name}.`)) remove(file);
   } catch { /* best effort */ }
   remove(`${name}.base`);
-  // The spawn record is what let a dead orphan be cleaned at all; leaving it behind would keep the
-  // cleaned name claimable, so a second cleanup would report a worker that is already gone.
-  remove(`${name}.repo`);
+}
+/**
+ * The spawn record is the proof a dead orphan was cleaned under, and the only thing that can find its
+ * repo once the agent row is gone. It goes only after the cleanup is confirmed complete, so a run that
+ * stops half way (a pane that would not close, a home that would not go) can be retried.
+ */
+function dropSpawnRecord(runs: string, name: string): void {
+  try { fs.unlinkSync(path.join(runs, `${name}.repo`)); } catch { /* best effort */ }
+}
+/** The branch a worktree of `repo` has checked out, read from the repo's own worktree list. */
+function branchOf(repo: string, worktree: string): string | undefined {
+  try {
+    for (const block of git(repo, ["worktree", "list", "--porcelain"]).split("\n\n")) {
+      const lines = block.split(/\r?\n/);
+      const tree = lines.find((line) => line.startsWith("worktree "))?.slice(9);
+      if (tree === undefined || canon(tree) !== canon(worktree)) continue;
+      return lines.find((line) => line.startsWith("branch "))?.slice(7).trim();
+    }
+    return undefined;
+  } catch { return undefined; }
 }
 function dirtyPaths(tree: string): string[] {
   const status = git(tree, ["status", "--porcelain", "--untracked-files=all"]);
@@ -177,6 +198,14 @@ async function worker(db: DatabaseSync, panes: GridPaneOps, live: HerdrClient | 
       throw new OpsError("wrong_repo", `nothing to remove in ${repo}: no worktree ${worktree} and no branch quaqua/${name} (wrong repo?)`);
     }
   }
+  // With no agent row the repo came from the spawn record, which only picks a repo; the branch spawn
+  // checked out is the one fact on disk that says a worktree belongs to this worker. Without it the
+  // tree is refused, not guessed at, so a hand-edited record cannot remove someone else's worktree.
+  if (repoOf(db, name) === undefined && repoOk && isDir(worktree)
+    && branchOf(repo, worktree) !== `refs/heads/quaqua/${name}`) {
+    throw new OpsError("wrong_repo",
+      `worktree ${worktree} is not on branch quaqua/${name}: it is not this worker's (refusing to remove it)`);
+  }
   const dirty = repoOk && isDir(worktree) ? dirtyPaths(worktree) : [];
   if (dirty.length && !target.allowDirty) throw dirtyError(dirty);
   const spend = live && deps ? await capture(deps, db, live, name, nowMs) : undefined;
@@ -195,6 +224,7 @@ async function worker(db: DatabaseSync, panes: GridPaneOps, live: HerdrClient | 
   if (fs.existsSync(worktree)) remains.push(`worktree ${worktree}`);
   if (strayHome !== undefined) remains.push(strayHome);
   if (remains.length) throw remainsError(remains);
+  dropSpawnRecord(target.runsDir, name);
   if (spend != null) await deps!.closeRun(db, spend, "cleaned_up", nowMs);
   endAgent(db, name, nowMs);
 }
@@ -251,7 +281,11 @@ function leadWorktrees(repo: string, name: string): string[] {
   if (isDir(conventional) && !trees.some((tree) => canon(tree) === canon(conventional))) trees.push(conventional);
   return trees;
 }
-/** Worktrees a Lead name still owns; a repo that is not a git checkout yields none rather than failing a cleanup with nothing to do. */
+/**
+ * Worktrees a Lead name still owns, for the orphan probe below only: there a repo that is not a git
+ * checkout yields none instead of failing a cleanup with nothing to do. Names the agent table lists
+ * still call `leadWorktrees` directly, so a git failure on their repo is still reported.
+ */
 function tracedWorktrees(repo: string, name: string): string[] {
   try { return leadWorktrees(repo, name); } catch { return []; }
 }
@@ -263,8 +297,15 @@ function leadNames(db: DatabaseSync, projectId: number, repo: string | undefined
   const listed = db.prepare("SELECT DISTINCT name FROM agent WHERE project_id = ? AND role = 'lead'").all(projectId)
     .map(({ name }) => ({ name: String(name) }));
   const conventional = `${slug}-lead`;
-  if (repo === undefined || listed.some(({ name }) => name === conventional)) return listed;
-  return tracedWorktrees(repo, conventional).length ? [...listed, { name: conventional }] : listed;
+  // A project whose repo is gone enumerates nothing, as it did before orphans were traced at all.
+  if (repo === undefined || !isDir(repo) || listed.some(({ name }) => name === conventional)) return listed;
+  if (!tracedWorktrees(repo, conventional).length) return listed;
+  // endAgent ends rows by name alone, so an open row of this name is a live Lead that may belong to
+  // another project: refuse rather than remove its worktree and end its row.
+  if (db.prepare("SELECT 1 FROM agent WHERE name = ? AND ended_ms IS NULL LIMIT 1").get(conventional)) {
+    throw new OpsError("other", `lead '${conventional}' is open outside project '${slug}': stop and clean it there`);
+  }
+  return [...listed, { name: conventional }];
 }
 async function lead(db: DatabaseSync, panes: GridPaneOps, live: HerdrClient | undefined, scope: GridScope,
   project: string, nowMs: number): Promise<void> {
@@ -313,6 +354,7 @@ export function cleanupOrphanLive(db: DatabaseSync, panes: GridPaneOps, live: He
     const strayHome = remains.length ? undefined : dropLookupHome(db, name);
     if (strayHome !== undefined) remains.push(strayHome);
     if (remains.length) throw remainsError(remains);
+    dropSpawnRecord(runs, name);
     if (spend != null) await deps.closeRun(db, spend, "cleaned_up", nowMs);
     endAgent(db, name, nowMs);
   });
