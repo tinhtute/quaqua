@@ -264,8 +264,8 @@ it("names one launch when the harness has no resume flag, even with a recorded s
 it("gives cos.start its own client deadline through rpcCall and leaves every other verb its own", async () => {
   // Reached through the module, not an import, so a missing export is a failed
   // assertion instead of a test file that will not load.
-  const cli = (await import("../src/cli/index.js")) as unknown as Record<string, unknown>;
-  const policy = cli["clientDeadline"] as ((verb: string) => { timeoutMs?: number }) | undefined;
+  const daemon = (await import("../src/orchestration/up/daemon.js")) as unknown as Record<string, unknown>;
+  const policy = daemon["clientDeadline"] as ((verb: string) => { timeoutMs?: number }) | undefined;
   expect(typeof policy).toBe("function");
   expect(policy!(COS_START)).toEqual({ timeoutMs: COS_START_DEADLINE_MS });
   // The default RPC deadline is not touched: no other verb gets an override.

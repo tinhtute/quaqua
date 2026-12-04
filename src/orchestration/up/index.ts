@@ -98,7 +98,7 @@ async function ensureCos(
     // a fresh start is one launch, a recorded session one short attempt and the retry
     // that binds this CoS when the harness will not take the id.
     const boundSec = Math.ceil(COS_START_DEADLINE_MS / 1000);
-    const shape = resume === null ? "one launch" : "the recorded session, then a fresh retry";
+    const shape = resumeFlag === null ? "one launch" : "the recorded session, then a fresh retry";
     host.line(`quaqua up: starting the CoS in pane ${pane}; waiting up to ${boundSec}s for it (${shape})`);
     started = await daemon.cosStart(pane, resume);
   } catch (error) {

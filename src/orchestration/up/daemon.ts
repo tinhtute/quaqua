@@ -55,11 +55,12 @@ export type RpcCall = (
 ) => Promise<JsonValue>;
 
 /**
- * The deadline a verb's answer is waited for. A CoS start runs a harness launch and
- * the fresh retry after it inside one call, so it gets the bound those two attempts
- * need; every other verb keeps `call`'s own deadline.
+ * The deadline a verb's answer is waited for. A CoS start runs a harness launch and the
+ * fresh retry after it inside one call, so it gets the bound those attempts need; every
+ * other verb keeps `call`'s own deadline, which is right for work that finishes inside
+ * it.
  */
-function deadlineOf(verb: string): CallOptions {
+export function clientDeadline(verb: string): CallOptions {
   return verb === COS_START ? { timeoutMs: COS_START_DEADLINE_MS } : {};
 }
 
@@ -154,7 +155,7 @@ export class ServiceHost implements DaemonHost {
     return this.cos(COS_ADOPT, {});
   }
   private async cos(verb: string, body: Record<string, string>): Promise<CosStarted> {
-    const out = await this.rpc({ runsDir: this.runsDir }, verb, body, deadlineOf(verb));
+    const out = await this.rpc({ runsDir: this.runsDir }, verb, body, clientDeadline(verb));
     const v = out && typeof out === "object" && !Array.isArray(out) ? (out as Record<string, unknown>) : {};
     const kind = v.kind;
     return {
