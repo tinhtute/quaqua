@@ -9,6 +9,7 @@ import { FakeHerdr, Reply } from "../src/orchestration/herdr/index.js";
 import {
   COS_ADOPT,
   COS_START,
+  COS_START_DEADLINE_MS,
   cosLabelIn,
   DEFAULT_COS_LABEL,
   farmOf,
@@ -129,14 +130,16 @@ function seedLaunch(db: ReturnType<typeof openDb>): void {
  * A herdr whose harness reads the argv it is handed: a `--resume <id>` it will not
  * take makes it fail the way a real one does. `refuses` is the harness that prints
  * its refusal and exits, its pane back at a shell; `leaves-two` is the launch that
- * leaves two fresh processes holding the pane, so nothing can be told apart by text.
+ * leaves two fresh processes holding the pane, so nothing can be told apart by text;
+ * `timeout-live` is a healthy resume herdr stops waiting for at its window while the
+ * harness keeps starting, which is what a real herdr 0.9.5 does.
  */
 class ResumeRefused extends FakeHerdr {
   refusals = 0;
   shell = 0;
   /** Every readiness window herdr was handed, in the order the attempts asked. */
   windows: number[] = [];
-  constructor(readonly mode: "refuses" | "leaves-two") { super(); }
+  constructor(readonly mode: "refuses" | "leaves-two" | "timeout-live") { super(); }
 
   override async agentStart(
     name: string,
@@ -152,6 +155,14 @@ class ResumeRefused extends FakeHerdr {
       // The harness reads the id, prints its refusal and exits while starting, so
       // herdr reports the start failed and the pane is back at its own shell.
       return Reply.err("agent_start_failed");
+    }
+    if (this.mode === "timeout-live") {
+      // The window ran out before the harness was ready; herdr reports `timeout` and
+      // stops waiting, but nothing stops the harness, so the pane still holds it.
+      this.forkChild(pane, kind);
+      const live = this.procFacts().children(this.shell).map((child) => child.pid);
+      this.setPanePids(pane, this.shell, live.slice(-1));
+      return Reply.err("timeout");
     }
     const reply = await super.agentStart(name, kind, pane, timeoutMs, argv);
     this.forkChild(pane, kind);
@@ -746,6 +757,37 @@ describe("identity/cos verbs: start", () => {
       expect(refusal.windows[1]!).toBe(full);
     } finally {
       two.close();
+    }
+  });
+
+  it("bounds the caller over every wait a start can burn, not only the two windows", () => {
+    // One attempt can spend its readiness window, the backstop past it, one readiness
+    // poll, and either the trust dialog or a single failure read (mutually exclusive,
+    // counted once at the larger); the pane reads around the two attempts are herdr
+    // calls too, four of them at the client's own backstop.
+    const attempts = (30_000 + 15_000 + 10_000 + 30_500) + (60_000 + 15_000 + 10_000 + 30_500);
+    const paneReads = 4 * 30_000;
+    expect(COS_START_DEADLINE_MS).toBeGreaterThanOrEqual(attempts + paneReads);
+  });
+
+  it("says a timed-out recorded session may still be coming up and how to take it", async () => {
+    const refusal = new ResumeRefused("timeout-live");
+    const f = farm("cos-start-timeout-live", refusal);
+    try {
+      const pane = f.pane("main", 500);
+      refusal.shell = 500;
+      f.herdr.advanceTicks();
+      let thrown: unknown;
+      try { await startCos(startDeps(f, refusal), upCall(COS_START, { pane, resume: "gone" }) as never); }
+      catch (err) { thrown = err; }
+      const said = thrown instanceof Error ? thrown.message : String(thrown);
+      // Nothing is bound and nothing is killed: the harness herdr stopped waiting for
+      // is still starting in the pane, and the next `up` adopts it there.
+      expect(said).toContain("may still be coming up in pane");
+      expect(said).toContain("run `quaqua up` again");
+      expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
+    } finally {
+      f.close();
     }
   });
 });
