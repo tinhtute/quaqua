@@ -63,6 +63,8 @@ it("cleans a worker whose worktree, branch and agent row are gone but whose spaw
     });
     expect(fs.existsSync(path.join(runs, `${NAME}.repo`))).toBe(false);
     expect(fs.existsSync(path.join(runs, `.${NAME}.elapsed`))).toBe(false);
+    // The record is gone with the worker, so a second cleanup is a refusal again, not a fake success.
+    await expect(clean(db, herdr)).rejects.toMatchObject({ code: "no_project" });
   } finally { db.close(); }
 });
 
@@ -79,6 +81,20 @@ it("cleans a worker orphan that left only a worktree, refusing it while dirty", 
     expect(fs.existsSync(path.join(tree, "draft"))).toBe(true);
     await expect(clean(db, herdr, true)).resolves.toMatchObject({ cleaned: NAME });
     expect(fs.existsSync(worktreeOf())).toBe(false);
+  } finally { db.close(); }
+});
+
+it("closes the leftover pane of a worker orphan through its recorded repo", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    gitRepo();
+    project(db, "engine", repo);
+    record();
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart(NAME, "pi", pane, 1000);
+    expect(db.prepare("SELECT 1 FROM agent WHERE name = ?").get(NAME)).toBeUndefined();
+    await expect(clean(db, herdr)).resolves.toMatchObject({ cleaned: NAME });
+    expect(await new Panes(herdr).panes()).toEqual([]);
   } finally { db.close(); }
 });
 

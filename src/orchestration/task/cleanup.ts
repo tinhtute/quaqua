@@ -88,12 +88,43 @@ function repoOf(db: DatabaseSync, name: string): string | undefined {
     WHERE a.name = ? ORDER BY a.id DESC LIMIT 1`).get(name)?.repo_path;
   return typeof repo === "string" ? repo : undefined;
 }
+const namesOneFile = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/** The repo `spawn` recorded for a worker on disk (`runs/<name>.repo`), if the name can address one. */
+function recordedRepo(runs: string, name: string): string | undefined {
+  if (!namesOneFile.test(name)) return undefined;
+  try {
+    const repo = fs.readFileSync(path.join(runs, `${name}.repo`), "utf8").trim();
+    return repo === "" ? undefined : repo;
+  } catch { return undefined; }
+}
+/** A recorded path only counts when a project row already names that same repo. */
+function registeredRepo(db: DatabaseSync, candidate: string): string | undefined {
+  const want = canon(candidate);
+  for (const { repo_path } of db.prepare("SELECT repo_path FROM project").all()) {
+    if (typeof repo_path === "string" && repo_path !== "" && canon(repo_path) === want) return repo_path;
+  }
+  return undefined;
+}
+/**
+ * The repo to clean `name` under: the agent row's project, else the repo its spawn record names — but
+ * only when a project row vouches for that path, so a stale or hostile record cannot aim cleanup at
+ * a directory outside every registered project.
+ */
+function targetRepo(db: DatabaseSync, runs: string, name: string): string | undefined {
+  const fromAgent = repoOf(db, name);
+  if (fromAgent !== undefined) return fromAgent;
+  const recorded = recordedRepo(runs, name);
+  return recorded === undefined ? undefined : registeredRepo(db, recorded);
+}
 function removeSidecars(runs: string, name: string): void {
   const remove = (file: string) => { try { fs.unlinkSync(path.join(runs, file)); } catch { /* best effort */ } };
   try {
     for (const file of fs.readdirSync(runs)) if (file.startsWith(`.${name}.`)) remove(file);
   } catch { /* best effort */ }
   remove(`${name}.base`);
+  // The spawn record is what let a dead orphan be cleaned at all; leaving it behind would keep the
+  // cleaned name claimable, so a second cleanup would report a worker that is already gone.
+  remove(`${name}.repo`);
 }
 function dirtyPaths(tree: string): string[] {
   const status = git(tree, ["status", "--porcelain", "--untracked-files=all"]);
@@ -139,8 +170,10 @@ async function worker(db: DatabaseSync, panes: GridPaneOps, live: HerdrClient | 
     try { git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/quaqua/${name}`]); hasBranch = true; } catch { /* absent */ }
   }
   if (!isDir(worktree) && !registered && !hasBranch) {
-    const recordedRepo = repoOf(db, name);
-    if (recordedRepo === undefined || canon(recordedRepo) !== canon(repo)) {
+    // A dead orphan leaves no worktree and no branch; the spawn record is the only proof left that
+    // this repo is the one it came from.
+    const evidence = repoOf(db, name) ?? recordedRepo(target.runsDir, name);
+    if (evidence === undefined || canon(evidence) !== canon(repo)) {
       throw new OpsError("wrong_repo", `nothing to remove in ${repo}: no worktree ${worktree} and no branch quaqua/${name} (wrong repo?)`);
     }
   }
@@ -218,6 +251,21 @@ function leadWorktrees(repo: string, name: string): string[] {
   if (isDir(conventional) && !trees.some((tree) => canon(tree) === canon(conventional))) trees.push(conventional);
   return trees;
 }
+/** Worktrees a Lead name still owns; a repo that is not a git checkout yields none rather than failing a cleanup with nothing to do. */
+function tracedWorktrees(repo: string, name: string): string[] {
+  try { return leadWorktrees(repo, name); } catch { return []; }
+}
+/**
+ * The Leads to clean: the ones the agent table names, plus the conventional `<slug>-lead` when it left a
+ * worktree behind with no row, so a Lead orphan is not invisible to cleanup.
+ */
+function leadNames(db: DatabaseSync, projectId: number, repo: string | undefined, slug: string): { name: string }[] {
+  const listed = db.prepare("SELECT DISTINCT name FROM agent WHERE project_id = ? AND role = 'lead'").all(projectId)
+    .map(({ name }) => ({ name: String(name) }));
+  const conventional = `${slug}-lead`;
+  if (repo === undefined || listed.some(({ name }) => name === conventional)) return listed;
+  return tracedWorktrees(repo, conventional).length ? [...listed, { name: conventional }] : listed;
+}
 async function lead(db: DatabaseSync, panes: GridPaneOps, live: HerdrClient | undefined, scope: GridScope,
   project: string, nowMs: number): Promise<void> {
   const row = db.prepare("SELECT id, repo_path FROM project WHERE slug = ?").get(project);
@@ -225,14 +273,14 @@ async function lead(db: DatabaseSync, panes: GridPaneOps, live: HerdrClient | un
   const id = Number(row.id), repo = typeof row.repo_path === "string" ? row.repo_path : undefined;
   const peers = db.prepare("SELECT name FROM agent WHERE project_id = ? AND role = 'peer' AND ended_ms IS NULL").all(id);
   if (peers.length) throw new OpsError("peers_open", `open peers: ${peers.map((p) => p.name).join(", ")}`);
-  const leads = db.prepare("SELECT DISTINCT name FROM agent WHERE project_id = ? AND role = 'lead'").all(id);
+  const leads = leadNames(db, id, repo, project);
   const withTrees = leads.map(({ name }) => {
-    const trees = repo === undefined ? [] : leadWorktrees(repo, name as string);
+    const trees = repo === undefined ? [] : leadWorktrees(repo, name);
     if (repo !== undefined && isDir(repo)) for (const tree of trees.filter(isDir)) {
       const dirty = dirtyPaths(tree);
       if (dirty.length) throw dirtyError(dirty);
     }
-    return { name: name as string, trees };
+    return { name, trees };
   });
   for (const { name, trees } of withTrees) {
     const remains = await paneRemains(panes, await releasePane(db, panes, live, scope, name, true));
@@ -273,7 +321,7 @@ export function cleanupOrphanLive(db: DatabaseSync, panes: GridPaneOps, live: He
 export async function workerCleanupVerb(db: DatabaseSync, panes: GridPaneOps, herdr: HerdrClient, scope: GridScope,
   runs: string, name: string, allowDirty: boolean, deps: Capture, nowMs = Date.now()): Promise<JsonValue> {
   try {
-    const repo = repoOf(db, name);
+    const repo = targetRepo(db, runs, name);
     if (repo === undefined) {
       await cleanupOrphanLive(db, panes, herdr, scope, runs, name, nowMs, deps);
       reclaimLookupHomes(db, nowMs);
