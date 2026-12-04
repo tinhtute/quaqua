@@ -1,12 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "bun:test";
-import { CliError } from "../src/cli/index.js";
+import { CliError, rpcCall } from "../src/cli/index.js";
 import { cosLaunch, seed } from "../src/governance/config/index.js";
 import { Service } from "../src/daemon/service.js";
 import { openDb } from "../src/core/db/index.js";
-import { farmOf } from "../src/governance/identity/index.js";
+import { socketPath } from "../src/core/rpc/index.js";
+import { COS_START_DEADLINE_MS, farmOf } from "../src/governance/identity/index.js";
 import { TestWorkspace } from "./testkit/index.js";
 import { CliUp, CONFIRM_GUARD_KEY, agentInPaneJson, cosPane, up, upCmd, type UpHost } from "../src/orchestration/up/index.js";
 import { COS_START, registerProcFacts, startCos } from "../src/governance/identity/index.js";
@@ -228,6 +230,101 @@ it("installs the harness hook before it asks the daemon to start, and names what
   await expect(up(missing.host, missing.daemon)).rejects.toMatchObject({ code: 1,
     message: expect.stringContaining("herdr-gate.sh is missing") });
   expect(missing.daemon.cosStart).not.toHaveBeenCalled();
+});
+
+it("states, in seconds, the whole wait a start is given: the recorded session and the retry both", async () => {
+  const { host, daemon } = hosts();
+  daemon.cosStart.mockResolvedValueOnce({ kind: "started", pane: "p1", pid: 42 });
+  expect(await up(host, daemon)).toBe("fresh");
+  const said = host.line.mock.calls.map(([line]) => line as string)
+    .filter((line) => line.includes("waiting up to"));
+  expect(said).toHaveLength(1);
+  const seconds = Number(/waiting up to (\d+)s for it/.exec(said[0]!)?.[1]);
+  // The number is the deadline the client itself waits on: two harness launches, and
+  // the backstop past each window, so a retry that binds the CoS is still awaited.
+  expect(seconds * 1000).toBeGreaterThan(2 * 60_000);
+  // One number for both: what `up` states is what it waits.
+  expect(seconds * 1000).toBe(COS_START_DEADLINE_MS);
+});
+
+it("names one launch when the harness has no resume flag, even with a recorded session", async () => {
+  const { host, daemon, launch } = hosts();
+  // The workspace declares a harness of its own: no driver, no resume flag, so the
+  // recorded session is dropped and the daemon runs a single launch.
+  launch.harness = launch.herdr_kind = "generic";
+  daemon.cosStart.mockResolvedValueOnce({ kind: "started", pane: "p1", pid: 42 });
+  expect(await up(host, daemon)).toBe("fresh");
+  const said = host.line.mock.calls.map(([line]) => line as string)
+    .filter((line) => line.includes("waiting up to"));
+  expect(said).toHaveLength(1);
+  expect(said[0]).toContain("one launch");
+  expect(said[0]).not.toContain("fresh retry");
+});
+
+it("gives cos.start its own client deadline through rpcCall and leaves every other verb its own", async () => {
+  // Reached through the module, not an import, so a missing export is a failed
+  // assertion instead of a test file that will not load.
+  const daemon = (await import("../src/orchestration/up/daemon.js")) as unknown as Record<string, unknown>;
+  const policy = daemon["clientDeadline"] as ((verb: string) => { timeoutMs?: number }) | undefined;
+  expect(typeof policy).toBe("function");
+  expect(policy!(COS_START)).toEqual({ timeoutMs: COS_START_DEADLINE_MS });
+  // The default RPC deadline is not touched: no other verb gets an override.
+  for (const verb of ["ping", "stop", "cos.adopt", "workflow.start"]) {
+    expect(policy!(verb)).toEqual({});
+  }
+});
+
+it("carries the caller's deadline to the socket, and a call without one keeps the default", async () => {
+  const ws = new TestWorkspace("up-rpc-deadline");
+  const sock = socketPath(ws.runsDir());
+  // One daemon that takes the request and never answers, one that answers late.
+  const quiet = net.createServer((conn) => { conn.on("data", () => {}); });
+  const slow = net.createServer((conn) => {
+    conn.on("data", () => {
+      setTimeout(() => { conn.end(`${JSON.stringify({ ok: true, result: "pong" })}\n`); }, 150);
+    });
+  });
+  const listen = (server: net.Server): Promise<void> =>
+    new Promise((done) => { server.listen(sock, done); });
+  try {
+    await listen(quiet);
+    const began = Date.now();
+    // An explicit deadline wins over the verb's own: 80 ms, not the 30 s `call` holds
+    // and not the bound cos.start carries.
+    await expect(rpcCall({ runsDir: ws.runsDir() }, COS_START, { pane: "p1" }, { timeoutMs: 80 }))
+      .rejects.toThrow("RPC call timed out");
+    expect(Date.now() - began).toBeLessThan(5_000);
+    quiet.close();
+    await listen(slow);
+    // No options at all: the deadline `call` itself holds still lets a slow answer in.
+    expect(await rpcCall({ runsDir: ws.runsDir() }, "ping")).toBe("pong");
+  } finally {
+    quiet.close();
+    slow.close();
+    ws.cleanup();
+  }
+});
+
+it("keeps its RPC client waiting past the default deadline for a CoS start", async () => {
+  const ws = new TestWorkspace("up-cos-deadline");
+  try {
+    const seen: Array<{ verb: string; timeoutMs?: number }> = [];
+    const svc = new ServiceHost(ws.runsDir(), undefined, undefined, undefined,
+      async (_env, verb, _args, options) => {
+        seen.push({ verb, timeoutMs: options?.timeoutMs });
+        return verb === COS_START ? { kind: "started", pane: "p1", pid: 42 } : "pong";
+      });
+    expect(await svc.cosStart("p1", "gone")).toMatchObject({ kind: "started", pane: "p1" });
+    await svc.ping();
+    // A recorded id the harness will not take costs the daemon two launch attempts,
+    // each bounded by a 60 s herdr window and by the backstop past it. The default
+    // 30 s deadline abandons the call while the daemon is still on the first.
+    expect(seen).toHaveLength(2);
+    expect(seen[0]!).toMatchObject({ verb: COS_START });
+    expect(seen[0]!.timeoutMs ?? 0).toBeGreaterThan(2 * 60_000);
+    // Every other verb keeps the deadline the RPC layer itself holds.
+    expect(seen[1]!.timeoutMs).toBeUndefined();
+  } finally { ws.cleanup(); }
 });
 
 it("adopts a CoS that has been running unbound and says so in one line", async () => {

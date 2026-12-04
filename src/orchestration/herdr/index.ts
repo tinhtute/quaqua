@@ -171,6 +171,20 @@ export async function promptLanded(
  * `enter`), then waits for it to leave the pane. Best effort: a pane with no
  * dialog, or keys that do not land, return without throwing.
  */
+/** How long the first-run trust dialog is given: the reads that find it, then the
+ * reads that wait for it to leave, both paced by sleeps. */
+const TRUST_FIND_TRIES = 11;
+const TRUST_FIND_GAP_MS = 100;
+const TRUST_SETTLE_TRIES = 60;
+const TRUST_SETTLE_GAP_MS = 500;
+/**
+ * The whole of the trust-dialog wait: one sleep between each pair of reads, so this is
+ * the wall clock it can spend on the sleeps alone. A caller that has to wait for a
+ * `cos.start` counts it, because either launch attempt can draw the dialog.
+ */
+export const TRUST_DIALOG_BUDGET_MS =
+  (TRUST_FIND_TRIES - 1) * TRUST_FIND_GAP_MS + (TRUST_SETTLE_TRIES - 1) * TRUST_SETTLE_GAP_MS;
+
 export async function acceptTrustDialog(
   client: Pick<HerdrClient, "paneRead" | "paneSendKeys">,
   pane: string,
@@ -184,10 +198,10 @@ export async function acceptTrustDialog(
     }
   };
   let drawn = "";
-  for (let index = 0; index <= 10; index++) {
+  for (let index = 0; index < TRUST_FIND_TRIES; index++) {
     drawn = (await read(40)).trim();
     if (drawn) break;
-    if (index < 10) await delay(100);
+    if (index < TRUST_FIND_TRIES - 1) await delay(TRUST_FIND_GAP_MS);
   }
   if (!drawn.includes("trust")) return;
   try {
@@ -196,15 +210,20 @@ export async function acceptTrustDialog(
   } catch {
     return;
   }
-  for (let index = 0; index < 60; index++) {
+  for (let index = 0; index < TRUST_SETTLE_TRIES; index++) {
     const tail = (await read(12)).trim();
     if (tail && !tail.includes("trust")) return;
-    if (index < 59) await delay(500);
+    if (index < TRUST_SETTLE_TRIES - 1) await delay(TRUST_SETTLE_GAP_MS);
   }
 }
 
-const QUICK_LIMIT_MS = 30_000;
-const WAIT_SLACK_MS = 15_000;
+/** The backstop on one herdr call that waits for nothing: a command answer. */
+export const QUICK_LIMIT_MS = 30_000;
+/**
+ * How far past its own `--timeout` a herdr call is allowed to run before its
+ * subprocess is killed: the wait inside herdr answers first in every normal run.
+ */
+export const WAIT_SLACK_MS = 15_000;
 
 function appendWaitArgs(args: string[], until: readonly string[], timeoutMs: number): void {
   for (const s of until) {
