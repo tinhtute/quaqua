@@ -86,7 +86,8 @@ async function ensureCos(
     throw new CliError(1, `quaqua up: the CoS (${launch.harness}) cannot start in pane ${pane}: ${message(error)}`);
   }
   const hookNote = hook === null ? "" : ` (${launch.harness} loads its gate from ${hook})`;
-  if (resume !== null && driver?.resumeArgs(resume) == null) {
+  const resumeFlag = resume === null ? null : driver?.resumeArgs(resume) ?? null;
+  if (resume !== null && resumeFlag === null) {
     host.line(`quaqua up: ${launch.harness} has no resume flag; dropping the recorded session ${resume} and starting fresh`);
   } else if (resume === null) {
     host.line("quaqua up: no recorded session; starting a fresh CoS");
@@ -104,6 +105,11 @@ async function ensureCos(
   if (started.kind === "resumed") {
     host.line(`quaqua up: resumed the CoS session ${resume} in pane ${pane}`);
     return "resumed";
+  }
+  // A resume the daemon could not keep comes back as a start: it dropped the id
+  // and launched fresh in the same pane, and this is the only place that says so.
+  if (resumeFlag !== null && started.kind === "started") {
+    host.line(`quaqua up: the CoS did not come up on the recorded session ${resume}; starting fresh in pane ${pane}`);
   }
   host.line(`quaqua up: started a fresh CoS in pane ${pane} (${launch.harness}, ${launch.model} ${launch.effort})`);
   return "fresh";

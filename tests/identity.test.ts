@@ -5,7 +5,7 @@ import { FOREIGN_UID, PRINCIPAL, UNMAPPED_PEER } from "../src/core/contracts/ind
 import type { PeerResolver } from "../src/core/contracts/index.js";
 import { openDb } from "../src/core/db/index.js";
 import { DB_FILE } from "../src/core/db/path.js";
-import { FakeHerdr } from "../src/orchestration/herdr/index.js";
+import { FakeHerdr, Reply } from "../src/orchestration/herdr/index.js";
 import {
   COS_ADOPT,
   COS_START,
@@ -19,6 +19,7 @@ import {
   loadCosIdentity,
   registerProcFacts,
   retagCos,
+  startCos,
   whichExecutable,
   type PaneOps,
 } from "../src/governance/identity/index.js";
@@ -124,10 +125,42 @@ function seedLaunch(db: ReturnType<typeof openDb>): void {
   }
 }
 
+/**
+ * A herdr whose harness reads the argv it is handed: a `--resume <id>` it will not
+ * take makes it fail the way a real one does. `refuses` is the harness that prints
+ * its refusal and exits, its pane back at a shell; `leaves-two` is the launch that
+ * leaves two fresh processes holding the pane, so nothing can be told apart by text.
+ */
+class ResumeRefused extends FakeHerdr {
+  refusals = 0;
+  shell = 0;
+  constructor(readonly mode: "refuses" | "leaves-two") { super(); }
+
+  override async agentStart(
+    name: string,
+    kind: string,
+    pane: string,
+    timeoutMs: number,
+    argv: readonly string[] = [],
+  ): Promise<Reply> {
+    if (!argv.includes("--resume")) return super.agentStart(name, kind, pane, timeoutMs, argv);
+    this.refusals += 1;
+    if (this.mode === "refuses") {
+      // The harness reads the id, prints its refusal and exits while starting, so
+      // herdr reports the start failed and the pane is back at its own shell.
+      return Reply.err("agent_start_failed");
+    }
+    const reply = await super.agentStart(name, kind, pane, timeoutMs, argv);
+    this.forkChild(pane, kind);
+    const left = this.procFacts().children(this.shell).map((child) => child.pid);
+    this.setPanePids(pane, this.shell, left.slice(-1));
+    return reply;
+  }
+}
+
 /** A workspace, a fake herdr rooted there, the fake kernel, and the daemon wiring. */
-function farm(name: string) {
+function farm(name: string, herdr: FakeHerdr = new FakeHerdr()) {
   const ws = new TestWorkspace(name);
-  const herdr = new FakeHerdr();
   herdr.setWorkspaceRoot(ws.root);
   // A `claude` the PATH resolves, so the executable test has a file to compare.
   const bin = path.join(ws.root, "bin");
@@ -166,6 +199,14 @@ function farm(name: string) {
       peers.db.close();
       ws.cleanup();
     },
+  };
+}
+
+/** The deps the daemon's `cos.start` runs with, its scan poll and deadline shrunk to nothing. */
+function startDeps(f: ReturnType<typeof farm>, herdr: FakeHerdr) {
+  return {
+    runsDir: f.ws.runsDir(), db: f.db, herdr, proc: herdr.procFacts(),
+    sleep: () => Promise.resolve(), findMs: 0,
   };
 }
 
@@ -629,6 +670,47 @@ describe("identity/cos verbs: start", () => {
       f.close();
     }
   });
+
+  it("starts a fresh CoS in the same pane when the harness will not take the recorded session", async () => {
+    const refusal = new ResumeRefused("refuses");
+    const f = farm("cos-start-resume-refused", refusal);
+    try {
+      const pane = f.pane("main", 500);
+      refusal.shell = 500;
+      f.herdr.advanceTicks();
+      // The harness reads `--resume gone`, prints its refusal and exits at once: the
+      // pane is back at its own shell, and the id it was handed is on disk.
+      const started = (await startCos(startDeps(f, refusal),
+        upCall(COS_START, { pane, resume: "gone" }) as never)) as { kind: string; pid: number };
+      expect(refusal.refusals).toBe(1);
+      expect(started).toMatchObject({ kind: "started", pane });
+      expect(refusal.procFacts().children(500).map((child) => child.pid)).toEqual([started.pid]);
+      expect(f.db.prepare("SELECT pid, session FROM agent WHERE role = 'cos'").get()).toEqual({
+        pid: started.pid, session: "sess:cos",
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+  it("still refuses a refused resume that left the pane holding what it launched", async () => {
+    const refusal = new ResumeRefused("leaves-two");
+    const f = farm("cos-start-resume-left", refusal);
+    try {
+      const pane = f.pane("main", 500);
+      refusal.shell = 500;
+      f.herdr.advanceTicks();
+      // No second launch would be safe here: two fresh harnesses hold the pane.
+      await expect(startCos(startDeps(f, refusal),
+        upCall(COS_START, { pane, resume: "gone" }) as never)).rejects.toMatchObject({
+        message: expect.stringContaining("left 2 new 'claude' processes"),
+      });
+      expect(refusal.refusals).toBe(1);
+      expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
 });
 
 describe("identity/cos verbs: a failed bind write", () => {
@@ -762,6 +844,7 @@ describe("identity/binding reload", () => {
       f.close();
     }
   });
+
 });
 
 describe("identity/retag & heal", () => {

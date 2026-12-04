@@ -87,6 +87,20 @@ it("reuses a live agent and warns on focus failures without attaching from a pan
   expect(host.attach).not.toHaveBeenCalled();
 });
 
+it("names a recorded session the CoS did not come up on and takes the fresh one it started", async () => {
+  const { host, daemon } = hosts();
+  // The daemon drops a resume the harness would not take and starts fresh in the
+  // same pane; `up` is the one that has to say which id was left behind.
+  daemon.cosStart.mockResolvedValueOnce({ kind: "started", pane: "p1", pid: 42 });
+  expect(await up(host, daemon)).toBe("fresh");
+  expect(daemon.cosStart).toHaveBeenCalledTimes(1);
+  expect(daemon.cosStart).toHaveBeenCalledWith("p1", "old");
+  const said = host.line.mock.calls.map(([line]) => line as string)
+    .filter((line) => line.includes("recorded session old"));
+  expect(said).toHaveLength(1);
+  expect(said[0]).toContain("starting fresh in pane p1");
+});
+
 it("asks the daemon for the recorded session once and takes its answer", async () => {
   const { host, daemon } = hosts();
   daemon.cosStart.mockResolvedValueOnce({ kind: "resumed", pane: "p1", pid: 42 });
@@ -169,6 +183,22 @@ it("selects a tagged or matching recorded CoS pane ahead of fallback tab order, 
   expect(() => cosPane(lists(undefined, true), "w1")).toThrow("hosts a worker");
   expect(() => cosPane(lists(), "missing")).toThrow("has no pane");
   expect(agentInPaneJson(lists().agents, "p2")).toMatchObject({ name: null, status: "idle", session: "old" });
+});
+
+it("keeps a lead's pane and a worker's pane away from the CoS, and names both when none is left", () => {
+  const pane = (id: string, tab: string, role?: string) => ({
+    pane_id: id, workspace_id: "w1", tab_id: tab, tokens: role === undefined ? {} : { grid_role: role },
+  });
+  const lists = (panes: ReturnType<typeof pane>[]) => ({
+    panes: JSON.stringify({ result: { panes } }),
+    tabs: '{"result":{"tabs":[{"tab_id":"w1:t1"},{"tab_id":"w1:t2"}]}}',
+    agents: '{"result":{"agents":[]}}',
+  });
+  // The lead sits in the first tab, so tab order alone would hand it the CoS.
+  expect(cosPane(lists([pane("p1", "w1:t1", "lead"), pane("p2", "w1:t2")]), "w1"))
+    .toEqual({ pane: "p2", live: false });
+  expect(() => cosPane(lists([pane("p1", "w1:t1", "lead"), pane("p2", "w1:t2", "worker")]), "w1"))
+    .toThrow("grid_role=worker|lead");
 });
 
 it("installs the harness hook before it asks the daemon to start, and names what a failed start was missing", async () => {

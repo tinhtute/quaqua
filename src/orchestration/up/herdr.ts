@@ -55,13 +55,17 @@ export function cosPane(lists: PaneLists, workspace: string, recorded?: CosIdent
     const index = order.indexOf(tab);
     return index < 0 ? order.length : index;
   };
-  const cands = panes.filter((p) => p.role !== "worker").sort((a, b) => position(a.tab) - position(b.tab));
+  const cands = panes.filter((p) => p.role !== "worker" && p.role !== "lead")
+    .sort((a, b) => position(a.tab) - position(b.tab));
   if (!cands.length) {
-    throw new Error(`every pane of workspace ${workspace} hosts a worker (grid_role=worker); close one or give the CoS its own tab`);
+    throw new Error(
+      `every pane of workspace ${workspace} hosts a worker or a lead (grid_role=worker|lead); ` +
+        `close one or give the CoS its own tab`,
+    );
   }
-  // The pane is where a start would go: tab order, never a worker, and never a
-  // pane token or a recorded pane id — herdr mints new ids across a restart, and
-  // any pane can write a token.
+  // The pane is where a start would go: tab order, never a worker or a lead (both are
+  // roles the grid owns), and never a pane token or a recorded pane id — herdr mints
+  // new ids across a restart, and any pane can write a token.
   const pane = cands[0]!.id;
   return { pane, live: agentInPaneJson(lists.agents, pane) !== null };
 }

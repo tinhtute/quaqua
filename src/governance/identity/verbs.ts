@@ -5,7 +5,7 @@ import { realpathSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 import { COS_ROLE, cosLaunch, type CosLaunch } from "../../governance/config/index.js";
 import { NATIVE_HARNESSES } from "../../governance/config/parse.js";
-import { Registry } from "../../orchestration/driver/index.js";
+import { Registry, type HarnessDriver } from "../../orchestration/driver/index.js";
 import { acceptTrustDialog, Reply, type HerdrClient } from "../../orchestration/herdr/index.js";
 import { openAgentOn, parentPid, paneAgentSession } from "./peer.js";
 import {
@@ -318,37 +318,81 @@ export async function startCos(deps: CosVerbDeps, req: CosRequest): Promise<Json
   if (proc(deps).cwd(shell) !== root) {
     throw refuse(COS_START, `pane ${pane}'s shell runs in ${proc(deps).cwd(shell) ?? "no directory"}, not the workspace root; \`cd ${root}\` in pane ${pane}`);
   }
-  const before = new Set(proc(deps).children(shell).map((child) => child.pid));
-  const born = proc(deps).nowTicks();
-  if (born === null) throw refuse(COS_START, unsupportedPlatform());
   const driver = Registry.native().get(launch.harness);
   const resumeArgs = resume === null ? null : driver?.resumeArgs(resume) ?? null;
-  const argv = [...launch.agentArgs(), ...(resumeArgs ?? [])];
+  // Which attempt is the one that bound: the kind it reports is how the caller knows
+  // a recorded id was left behind, so it follows the attempt, not the request.
+  let resumed = resumeArgs !== null;
+  let fresh: number;
+  try {
+    fresh = await launchIn(deps, launch, driver, pane, shell, [...launch.agentArgs(), ...(resumeArgs ?? [])]);
+  } catch (err) {
+    // A recorded session id the harness will not take is told apart by structure,
+    // never by the words in a message: resume args went into the launch, and the
+    // attempt left the pane back at its own shell with nothing of it running.
+    // Every refusal that never reached the launch (a busy pane, a shell in another
+    // directory, a harness already running, another agent's row) threw above this
+    // line, and an attempt that left a harness in the pane leaves a pane a second
+    // start must not use. So this one starts fresh in the same pane; the rest keep
+    // their message, and the kind says which session this CoS actually runs.
+    if (resumeArgs === null || !(await paneAtPrompt(deps, pane, shell))) throw refuse(COS_START, message(err));
+    try {
+      fresh = await launchIn(deps, launch, driver, pane, shell, launch.agentArgs());
+    } catch (retry) {
+      throw refuse(COS_START, message(retry));
+    }
+    resumed = false;
+  }
+  const session = await paneSessionOf(deps.herdr, pane);
+  bindRow(deps, COS_START, bindingOf(deps, pane, fresh, launch, session));
+  return { kind: resumed ? "resumed" : "started", pane, pid: fresh } satisfies Started;
+}
+
+/**
+ * One launch attempt: herdr starts the harness in the pane, and only a child this
+ * attempt added is returned. Failures are plain errors; the caller names the verb.
+ */
+async function launchIn(
+  deps: CosVerbDeps,
+  launch: CosLaunch,
+  driver: HarnessDriver | null,
+  pane: string,
+  shell: number,
+  argv: readonly string[],
+): Promise<number> {
+  const before = new Set(proc(deps).children(shell).map((child) => child.pid));
+  const born = proc(deps).nowTicks();
+  if (born === null) throw new Error(unsupportedPlatform());
   let reply: Reply;
   try {
     reply = await deps.herdr.agentStart(COS_ROLE, launch.herdr_kind, pane, START_TIMEOUT_MS, argv);
   } catch (err) {
-    throw refuse(COS_START, `herdr agent start in pane ${pane}: ${message(err)}`);
+    throw new Error(`herdr agent start in pane ${pane}: ${message(err)}`);
   }
   if (!reply.ok && reply.errorCode() === "agent_not_ready" && driver?.trustsFolderDialog()) {
     // The harness drew its first-run trust dialog; answer it in the pane, by id.
     await acceptTrustDialog(deps.herdr, pane);
   } else if (!reply.ok) {
-    throw refuse(COS_START, await clashOrFailure(deps, pane, reply));
+    throw new Error(await clashOrFailure(deps, pane, reply));
   }
-  let fresh: number;
   try {
-    fresh = await newHarness(deps, shell, before, born, launch);
+    return await newHarness(deps, shell, before, born, launch);
   } catch (err) {
-    throw refuse(
-      COS_START,
+    throw new Error(
       `${message(err)}. The daemon launched a '${launch.herdr_kind}' in pane ${pane}; it is bound to nothing — ` +
         `the next \`quaqua up\` adopts it there, or quit it in the pane first`,
     );
   }
-  const session = await paneSessionOf(deps.herdr, pane);
-  bindRow(deps, COS_START, bindingOf(deps, pane, fresh, launch, session));
-  return { kind: resumeArgs === null ? "started" : "resumed", pane, pid: fresh } satisfies Started;
+}
+
+/** Whether the pane is back at its own shell: nothing of a failed attempt holds it. */
+async function paneAtPrompt(deps: CosVerbDeps, pane: string, shell: number): Promise<boolean> {
+  try {
+    const now = await paneProcess(deps.herdr, pane);
+    return now.shell === shell && (now.fg === null || now.fg === shell);
+  } catch {
+    return false;
+  }
 }
 
 /** The refusal a failed launch gets: a squatted herdr name names its holder. */
