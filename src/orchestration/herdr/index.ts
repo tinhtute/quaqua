@@ -204,7 +204,11 @@ export async function acceptTrustDialog(
 }
 
 const QUICK_LIMIT_MS = 30_000;
-const WAIT_SLACK_MS = 15_000;
+/**
+ * How far past its own `--timeout` a herdr call is allowed to run before its
+ * subprocess is killed: the wait inside herdr answers first in every normal run.
+ */
+export const WAIT_SLACK_MS = 15_000;
 
 function appendWaitArgs(args: string[], until: readonly string[], timeoutMs: number): void {
   for (const s of until) {

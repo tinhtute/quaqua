@@ -6,7 +6,7 @@ import { setTimeout } from "node:timers/promises";
 import { COS_ROLE, cosLaunch, type CosLaunch } from "../../governance/config/index.js";
 import { NATIVE_HARNESSES } from "../../governance/config/parse.js";
 import { Registry, type HarnessDriver } from "../../orchestration/driver/index.js";
-import { acceptTrustDialog, Reply, type HerdrClient } from "../../orchestration/herdr/index.js";
+import { acceptTrustDialog, Reply, WAIT_SLACK_MS, type HerdrClient } from "../../orchestration/herdr/index.js";
 import { openAgentOn, parentPid, paneAgentSession } from "./peer.js";
 import {
   isHarness,
@@ -23,6 +23,23 @@ export const COS_START = "cos.start";
 export const COS_ADOPT = "cos.adopt";
 
 const START_TIMEOUT_MS = 60_000;
+/**
+ * The readiness window a recorded session gets on its first attempt. herdr waits the
+ * whole window and answers `timeout` when the harness rejects an id, so the full one
+ * is 60 s of waiting for a refusal it cannot tell from a slow start; a session it
+ * takes is ready in under a second. Half the window is herdr's own default for
+ * `agent start --timeout` and leaves room for a large session that replays slowly.
+ */
+export const RESUME_TIMEOUT_MS = START_TIMEOUT_MS / 2;
+/**
+ * Longest a `cos.start` can hold the caller that asked for it: the recorded-session
+ * attempt at its short window, the fresh retry at the full one, the backstop herdr is
+ * given past each window, and one more slack for the pane reads between and after the
+ * two launches. A healthy start answers at once, so this bound costs nothing until
+ * something is wrong, and then it is the point: the caller must still be listening
+ * when the retry binds the CoS, instead of giving up while the daemon is on the first.
+ */
+export const COS_START_DEADLINE_MS = RESUME_TIMEOUT_MS + START_TIMEOUT_MS + 3 * WAIT_SLACK_MS;
 const FIND_DEADLINE_MS = 10_000;
 const FIND_POLL_MS = 50;
 /** How far the ancestry walk goes looking for a harness process name. */
@@ -325,7 +342,8 @@ export async function startCos(deps: CosVerbDeps, req: CosRequest): Promise<Json
   let resumed = resumeArgs !== null;
   let fresh: number;
   try {
-    fresh = await launchIn(deps, launch, driver, pane, shell, [...launch.agentArgs(), ...(resumeArgs ?? [])]);
+    fresh = await launchIn(deps, launch, driver, pane, shell, [...launch.agentArgs(), ...(resumeArgs ?? [])],
+      resumeArgs === null ? START_TIMEOUT_MS : RESUME_TIMEOUT_MS);
   } catch (err) {
     // A recorded session id the harness will not take is told apart by structure,
     // never by the words in a message: resume args went into the launch, and the
@@ -337,7 +355,7 @@ export async function startCos(deps: CosVerbDeps, req: CosRequest): Promise<Json
     // their message, and the kind says which session this CoS actually runs.
     if (resumeArgs === null || !(await paneAtPrompt(deps, pane, shell))) throw refuse(COS_START, message(err));
     try {
-      fresh = await launchIn(deps, launch, driver, pane, shell, launch.agentArgs());
+      fresh = await launchIn(deps, launch, driver, pane, shell, launch.agentArgs(), START_TIMEOUT_MS);
     } catch (retry) {
       throw refuse(COS_START, message(retry));
     }
@@ -349,8 +367,9 @@ export async function startCos(deps: CosVerbDeps, req: CosRequest): Promise<Json
 }
 
 /**
- * One launch attempt: herdr starts the harness in the pane, and only a child this
- * attempt added is returned. Failures are plain errors; the caller names the verb.
+ * One launch attempt: herdr starts the harness in the pane and waits up to `windowMs`
+ * for it to be ready, and only a child this attempt added is returned. Failures are
+ * plain errors; the caller names the verb.
  */
 async function launchIn(
   deps: CosVerbDeps,
@@ -359,13 +378,14 @@ async function launchIn(
   pane: string,
   shell: number,
   argv: readonly string[],
+  windowMs: number,
 ): Promise<number> {
   const before = new Set(proc(deps).children(shell).map((child) => child.pid));
   const born = proc(deps).nowTicks();
   if (born === null) throw new Error(unsupportedPlatform());
   let reply: Reply;
   try {
-    reply = await deps.herdr.agentStart(COS_ROLE, launch.herdr_kind, pane, START_TIMEOUT_MS, argv);
+    reply = await deps.herdr.agentStart(COS_ROLE, launch.herdr_kind, pane, windowMs, argv);
   } catch (err) {
     throw new Error(`herdr agent start in pane ${pane}: ${message(err)}`);
   }

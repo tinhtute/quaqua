@@ -2,7 +2,7 @@ import type { DatabaseSync } from "../../core/db/sqlite.js";
 import { CliError, EXIT_UNREACHABLE, EXIT_USAGE, type CliEnv, type Install } from "../../cli/index.js";
 import { COS_ROLE, cosLaunch, type CosLaunch } from "../../governance/config/index.js";
 import { Registry } from "../driver/index.js";
-import { farmOf } from "../../governance/identity/index.js";
+import { farmOf, COS_START_DEADLINE_MS } from "../../governance/identity/index.js";
 import { ensureAnswers, ServiceHost, type DaemonHost } from "./daemon.js";
 import { CliUp, type UpHost, type CosPane } from "./herdr.js";
 
@@ -94,6 +94,12 @@ async function ensureCos(
   }
   let started;
   try {
+    // The bound the client itself waits on, stated in seconds before the wait starts:
+    // a fresh start is one launch, a recorded session one short attempt and the retry
+    // that binds this CoS when the harness will not take the id.
+    const boundSec = Math.ceil(COS_START_DEADLINE_MS / 1000);
+    const shape = resume === null ? "one launch" : "the recorded session, then a fresh retry";
+    host.line(`quaqua up: starting the CoS in pane ${pane}; waiting up to ${boundSec}s for it (${shape})`);
     started = await daemon.cosStart(pane, resume);
   } catch (error) {
     throw new CliError(1, `the CoS (${launch.harness}) did not start in pane ${pane}: ${message(error)}${hookNote}`);

@@ -2,9 +2,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import type { DatabaseSync } from "../../core/db/sqlite.js";
 import { setTimeout } from "node:timers/promises";
-import { CliError, EXIT_REFUSED, EXIT_UNREACHABLE, rpcCall } from "../../cli/index.js";
+import { CliError, EXIT_REFUSED, EXIT_UNREACHABLE, rpcCall, type CliEnv } from "../../cli/index.js";
 import { DAEMON_START_SEC, daemonStartSec } from "../../governance/config/index.js";
-import { COS_ADOPT, COS_START } from "../../governance/identity/verbs.js";
+import { COS_ADOPT, COS_START, COS_START_DEADLINE_MS } from "../../governance/identity/verbs.js";
+import type { CallOptions, JsonValue } from "../../core/rpc/index.js";
 import { ProcessServiceRunner, Service, installWith, resolveHerdrEnv,
   type HerdrEnv, type ServiceNames, type ServiceRunner } from "../../daemon/service.js";
 import { REPORT_POLL_MS } from "../../daemon/watch.js";
@@ -43,6 +44,23 @@ export interface DaemonHost {
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** One daemon call, as `rpcCall` makes it; a test seam only. */
+export type RpcCall = (
+  env: CliEnv,
+  verb: string,
+  args: JsonValue,
+  options: CallOptions,
+) => Promise<JsonValue>;
+
+/**
+ * The deadline a verb's answer is waited for. A CoS start runs a harness launch and
+ * the fresh retry after it inside one call, so it gets the bound those two attempts
+ * need; every other verb keeps `call`'s own deadline.
+ */
+function deadlineOf(verb: string): CallOptions {
+  return verb === COS_START ? { timeoutMs: COS_START_DEADLINE_MS } : {};
 }
 
 function reportAnswered(host: DaemonHost, ping: Ping, first: boolean): void {
@@ -115,6 +133,7 @@ export class ServiceHost implements DaemonHost {
     svc?: Service | Error,
     private readonly runner: ServiceRunner = new ProcessServiceRunner(),
     private readonly herdr?: HerdrEnv,
+    private readonly rpc: RpcCall = rpcCall,
   ) {
     try { this.svc = svc ?? Service.forProcess(runsDir); }
     catch (error) { this.svc = error instanceof Error ? error : new Error(String(error)); }
@@ -135,7 +154,7 @@ export class ServiceHost implements DaemonHost {
     return this.cos(COS_ADOPT, {});
   }
   private async cos(verb: string, body: Record<string, string>): Promise<CosStarted> {
-    const out = await rpcCall({ runsDir: this.runsDir }, verb, body);
+    const out = await this.rpc({ runsDir: this.runsDir }, verb, body, deadlineOf(verb));
     const v = out && typeof out === "object" && !Array.isArray(out) ? (out as Record<string, unknown>) : {};
     const kind = v.kind;
     return {
@@ -149,7 +168,7 @@ export class ServiceHost implements DaemonHost {
   }
   async ping(): Promise<Ping> {
     try {
-      await rpcCall({ runsDir: this.runsDir }, "ping");
+      await this.rpc({ runsDir: this.runsDir }, "ping", null, {});
       return { kind: "answers" };
     } catch (error) {
       if (error instanceof CliError) {

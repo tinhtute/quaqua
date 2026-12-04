@@ -11,6 +11,7 @@ import {
   responseIntoResult,
   RpcError,
   socketPath,
+  type CallOptions,
   type JsonValue,
 } from "../core/rpc/index.js";
 
@@ -103,21 +104,32 @@ export function callerClaim(): string | null {
   return v && v.length > 0 ? v : null;
 }
 
-export function rpcCall(env: CliEnv, verb: string, args: JsonValue = null): Promise<JsonValue> {
-  return rpcCallAs(env, callerClaim(), verb, args);
+export function rpcCall(
+  env: CliEnv,
+  verb: string,
+  args: JsonValue = null,
+  options: CallOptions = {},
+): Promise<JsonValue> {
+  return rpcCallAs(env, callerClaim(), verb, args, options);
 }
 
+/**
+ * `options` bounds the wait for an answer; omitted, `call`'s own deadline holds, which
+ * is right for every verb whose work finishes inside it. A verb that runs a harness
+ * launch and the retry after it says so at the call, never here.
+ */
 export async function rpcCallAs(
   env: CliEnv,
   claim: string | null,
   verb: string,
   args: JsonValue = null,
+  options: CallOptions = {},
 ): Promise<JsonValue> {
   const sock = socketPath(env.runsDir);
   const req = createRequest(verb, args);
   req.caller = claim;
   try {
-    const resp = await call(sock, req);
+    const resp = await call(sock, req, options);
     try {
       return responseIntoResult(resp);
     } catch (err) {
