@@ -502,6 +502,27 @@ describe("identity/cos verbs: start", () => {
     }
   });
 
+  it("still refuses a pane holding an open agent row that is not the CoS's own", async () => {
+    const f = farm("cos-start-holder");
+    try {
+      // A Lead's row, and a row that wears the CoS's name with another role: the
+      // CoS's own row is the only open `cos` row a start may find in its pane.
+      for (const [tab, shell, name, role] of [
+        ["lead", 600, "L1", "lead"],
+        ["impostor", 700, "cos", "peer"],
+      ] as const) {
+        const held = f.pane(tab, shell);
+        seedAgentRow(f.ws.runsDir(), name, role, held);
+        await expect(f.call(COS_START, upCall(COS_START, { pane: held }))).rejects.toMatchObject({
+          message: expect.stringContaining(`pane ${held} holds the open agent '${name}'`),
+        });
+      }
+      expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
+    } finally {
+      f.close();
+    }
+  });
+
   it("refuses a busy pane, a shell outside the root, and a pane with an engine row", async () => {
     const f = farm("cos-start-refusals");
     try {

@@ -7,7 +7,7 @@ import { COS_ROLE, cosLaunch, type CosLaunch } from "../../governance/config/ind
 import { NATIVE_HARNESSES } from "../../governance/config/parse.js";
 import { Registry } from "../../orchestration/driver/index.js";
 import { acceptTrustDialog, Reply, type HerdrClient } from "../../orchestration/herdr/index.js";
-import { agentRowsOn, openAgentOn, parentPid, paneAgentSession } from "./peer.js";
+import { openAgentOn, parentPid, paneAgentSession } from "./peer.js";
 import {
   isHarness,
   procFacts,
@@ -112,6 +112,9 @@ function harnessNames(db: DatabaseSync): Set<string> {
  * an agent herdr has not named (a hand-launched claude with no herdr name). A
  * caller in a plain shell pane, or in no pane, is allowed: it can at most trigger
  * a start or an adopt that the kernel scan then decides, and gains no identity.
+ * A pane whose only open row is the CoS's own `cos` row counts as a plain shell:
+ * that row names the CoS, whose identity the binding and the kernel scan decide,
+ * so a cold start can be run from the leftover shell of the pane it records.
  */
 function refuseCaller(verb: string, deps: CosVerbDeps, req: CosRequest): void {
   const harness = harnessNames(deps.db);
@@ -131,8 +134,8 @@ function refuseCaller(verb: string, deps: CosVerbDeps, req: CosRequest): void {
   }
   const pane = req.caller_pane;
   if (pane == null) return;
-  const holder = agentRowsOn(deps.db, pane)[0];
-  if (holder !== undefined) {
+  const holder = openAgentOn(deps.db, pane);
+  if (holder !== null) {
     throw refuse(verb, `pane ${pane} holds the open agent '${holder.name}': run \`quaqua up\` from a plain shell`);
   }
 }
@@ -297,8 +300,10 @@ export async function startCos(deps: CosVerbDeps, req: CosRequest): Promise<Json
         `run \`quaqua up\`, which adopts it`,
     );
   }
-  const holder = agentRowsOn(deps.db, pane)[0];
-  if (holder !== undefined) throw refuse(COS_START, `pane ${pane} holds the open agent '${holder.name}'`);
+  // The CoS's own open row names this pane on a cold start: only another agent's
+  // row refuses. A row named 'cos' with another role is that other agent's.
+  const holder = openAgentOn(deps.db, pane);
+  if (holder !== null) throw refuse(COS_START, `pane ${pane} holds the open agent '${holder.name}'`);
   const root = workspaceRoot(deps);
   let shell: number;
   let fg: number | null;
