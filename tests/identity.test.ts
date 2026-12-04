@@ -63,6 +63,22 @@ function seedAgentRow(runsDir: string, name: string, role: string, pane: string)
   }
 }
 
+/**
+ * The one open `cos` row the daemon keeps across restarts, as a cold start finds it:
+ * the pane recorded, and the pid of a CoS that has since quit.
+ */
+function seedCosRow(runsDir: string, pane: string, pid = 610): void {
+  const db = openDb(path.join(runsDir, DB_FILE));
+  try {
+    db.prepare(
+      "INSERT INTO agent (name, role, started_ms, pane_id, harness, pid, start_ticks, boot_id, session) " +
+        "VALUES ('cos', 'cos', ?, ?, 'claude', ?, 1, 'boot-fake', 'sess:old')",
+    ).run(Date.now(), pane, pid);
+  } finally {
+    db.close();
+  }
+}
+
 function callerAnswer(caller: string, pane: string | null): Record<string, unknown> {
   let handler: ((ctx: unknown, req: unknown) => unknown) | null = null;
   registerCallerVerb({ registerVerb: (_name: string, h: never) => { handler = h; } } as never);
@@ -277,6 +293,32 @@ describe("identity/cos verbs: the caller rule", () => {
       f.close();
     }
   });
+
+  it("allows `quaqua up` typed in the leftover shell of the pane its own `cos` row records", async () => {
+    const f = farm("cos-caller-leftover");
+    try {
+      const pane = f.pane("main", 500);
+      // The CoS quit and left its own row open, naming this very pane. The shell
+      // is a plain shell again, and the caller gains no identity: the start binds
+      // the child it launches, never the caller.
+      seedCosRow(f.ws.runsDir(), pane);
+      f.herdr.advanceTicks();
+      const started = (await f.call(COS_START, {
+        verb: COS_START, caller: PRINCIPAL, caller_pane: pane, caller_pid: 700, args: { pane },
+      })) as { kind: string; pid: number };
+      expect(started).toMatchObject({ kind: "started", pane });
+      expect(started.pid).toBeGreaterThan(0);
+      expect(f.db.prepare("SELECT pid FROM agent WHERE role = 'cos'").get()).toEqual({ pid: started.pid });
+      // A pane the engine placed another agent in is still refused.
+      const work = f.pane("work", 800);
+      seedAgentRow(f.ws.runsDir(), "w1", "peer", work);
+      await expect(
+        f.call(COS_ADOPT, { verb: COS_ADOPT, caller: PRINCIPAL, caller_pane: work, caller_pid: 801, args: {} }),
+      ).rejects.toMatchObject({ message: expect.stringContaining("holds the open agent 'w1'") });
+    } finally {
+      f.close();
+    }
+  });
 });
 
 describe("identity/cos verbs: adopt (no pane argument)", () => {
@@ -405,6 +447,30 @@ describe("identity/cos verbs: start", () => {
     }
   });
 
+  it("starts on a cold start in the pane its own open `cos` row records", async () => {
+    const f = farm("cos-start-cold");
+    try {
+      const pane = f.pane("main", 500);
+      // No herdr session and no harness running: the long-lived open row is the only
+      // record of the pane, and its pid is the CoS that quit.
+      seedCosRow(f.ws.runsDir(), pane);
+      f.herdr.advanceTicks();
+      expect(f.herdr.procFacts().children(500)).toHaveLength(0);
+      const started = (await f.call(COS_START, upCall(COS_START, { pane }))) as { kind: string; pid: number };
+      expect(started).toMatchObject({ kind: "started", pane });
+      // The stale pid bound nothing: the one open row now names the fresh child.
+      expect(started.pid).toBeGreaterThan(0);
+      expect(f.herdr.procFacts().children(500).map((c) => c.pid)).toEqual([started.pid]);
+      expect(f.db.prepare("SELECT COUNT(*) AS n FROM agent WHERE role = 'cos'").get()).toEqual({ n: 1 });
+      expect(f.db.prepare("SELECT pid, pane_id, ended_ms FROM agent WHERE role = 'cos'").get()).toEqual({
+        pid: started.pid, pane_id: pane, ended_ms: null,
+      });
+      expect(loadCosIdentity(f.ws.runsDir())).toEqual({ agentSession: "sess:cos", paneId: pane });
+    } finally {
+      f.close();
+    }
+  });
+
   it("refuses while a candidate runs, so a process it did not launch is never bound", async () => {
     const f = farm("cos-start-existing");
     try {
@@ -431,6 +497,27 @@ describe("identity/cos verbs: start", () => {
       const started = (await f.call(COS_START, upCall(COS_START, { pane }))) as { pid: number };
       expect(started.pid).not.toBe(old);
       expect(f.db.prepare("SELECT pid FROM agent WHERE role = 'cos'").get()).toEqual({ pid: started.pid });
+    } finally {
+      f.close();
+    }
+  });
+
+  it("still refuses a pane holding an open agent row that is not the CoS's own", async () => {
+    const f = farm("cos-start-holder");
+    try {
+      // A Lead's row, and a row that wears the CoS's name with another role: the
+      // CoS's own row is the only open `cos` row a start may find in its pane.
+      for (const [tab, shell, name, role] of [
+        ["lead", 600, "L1", "lead"],
+        ["impostor", 700, "cos", "peer"],
+      ] as const) {
+        const held = f.pane(tab, shell);
+        seedAgentRow(f.ws.runsDir(), name, role, held);
+        await expect(f.call(COS_START, upCall(COS_START, { pane: held }))).rejects.toMatchObject({
+          message: expect.stringContaining(`pane ${held} holds the open agent '${name}'`),
+        });
+      }
+      expect(loadCosIdentity(f.ws.runsDir())).toBeNull();
     } finally {
       f.close();
     }
