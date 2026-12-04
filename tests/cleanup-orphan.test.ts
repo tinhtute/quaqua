@@ -113,6 +113,96 @@ it("refuses a spawn record that names a path outside every registered project", 
   } finally { db.close(); }
 });
 
+const row = (db: DatabaseSync, name: string, pane: string | null, projectId?: number, role = "peer") =>
+  db.prepare("INSERT INTO agent(name,role,pane_id,project_id,started_ms) VALUES (?,?,?,?,1)")
+    .run(name, role, pane, projectId ?? null);
+const stuck = (pane: string) => ({ panes: async () => [{ id: pane }], closePane: async () => {} });
+
+it("keeps the spawn record while a failed orphan cleanup still has a pane, so it can be retried", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    gitRepo();
+    project(db, "engine", repo);
+    record();
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart(NAME, "pi", pane, 1000);
+    await expect(workerCleanupVerb(db, stuck(pane), herdr, {}, runs, NAME, false, deps, 12))
+      .rejects.toThrow("not cleaned, still present");
+    expect(fs.existsSync(path.join(runs, `${NAME}.repo`))).toBe(true);
+    await expect(clean(db, herdr)).resolves.toMatchObject({ cleaned: NAME });
+    expect(await new Panes(herdr).panes()).toEqual([]);
+  } finally { db.close(); }
+});
+
+it("keeps the spawn record when the agent-row orphan path fails, so it can be retried", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    const pane = herdr.seedPane("main");
+    await herdr.agentStart(NAME, "pi", pane, 1000);
+    row(db, NAME, pane);
+    record();
+    await expect(workerCleanupVerb(db, stuck(pane), herdr, {}, runs, NAME, false, deps, 12))
+      .rejects.toThrow("not cleaned, still present");
+    expect(fs.existsSync(path.join(runs, `${NAME}.repo`))).toBe(true);
+    await expect(clean(db, herdr)).resolves.toMatchObject({ cleaned: NAME });
+  } finally { db.close(); }
+});
+
+it("refuses a record whose repo holds a worktree this worker did not create", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    gitRepo();
+    project(db, "engine", repo);
+    record();
+    git(repo, "worktree", "add", "-b", "quaqua/sude-other", worktreeOf());
+    await expect(clean(db, herdr)).rejects.toThrow("not on branch quaqua/sude-orphan");
+    expect(fs.existsSync(worktreeOf())).toBe(true);
+    expect(fs.existsSync(path.join(runs, `${NAME}.repo`))).toBe(true);
+  } finally { db.close(); }
+});
+
+it("cleans under the real repo path when an alias project row matches the record first", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  try {
+    gitRepo();
+    const aliasDir = path.join(ws.root, "alias");
+    fs.mkdirSync(aliasDir);
+    fs.symlinkSync(repo, path.join(aliasDir, "engine-link"));
+    project(db, "alias", path.join(aliasDir, "engine-link"));
+    project(db, "engine", repo);
+    record();
+    git(repo, "worktree", "add", "-b", `quaqua/${NAME}`, worktreeOf());
+    await expect(clean(db, herdr)).resolves.toMatchObject({ cleaned: NAME });
+    expect(fs.existsSync(worktreeOf())).toBe(false);
+  } finally { db.close(); }
+});
+
+it("refuses a Lead orphan whose name is open in another project", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  const leadTree = leadTreeOf();
+  try {
+    gitRepo();
+    project(db, "engine", repo);
+    const other = project(db, "other", repo);
+    git(repo, "worktree", "add", "-b", "quaqua/engine-integ", leadTree);
+    const pane = herdr.seedPane("main");
+    row(db, "engine-lead", pane, other, "lead");
+    await expect(cleanupLead(db, new Panes(herdr), {}, "engine", 12)).rejects.toThrow(/open outside project 'engine'/);
+    expect(fs.existsSync(leadTree)).toBe(true);
+    expect(db.prepare("SELECT ended_ms FROM agent WHERE name = 'engine-lead'").get()?.ended_ms).toBeNull();
+  } finally { db.close(); }
+});
+
+it("cleans as before when the project repo is gone but a Lead trace is left", async () => {
+  const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
+  const gone = path.join(ws.root, "gone"), leadTree = leadTreeOf();
+  try {
+    project(db, "engine", gone);
+    fs.mkdirSync(leadTree, { recursive: true });
+    await expect(cleanupLead(db, new Panes(herdr), {}, "engine", 12)).resolves.toBeUndefined();
+  } finally { db.close(); }
+});
+
 it("still refuses a worker name with no agent row and no trace", async () => {
   const db = openDb(path.join(runs, "qq.db")), herdr = new FakeHerdr();
   try {
