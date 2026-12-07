@@ -143,12 +143,14 @@ export function createSpawnCommandDeps(): SpawnCommandDeps {
       const parent = path.dirname(runsDir);
       return parent && parent !== runsDir ? farmOf(parent) : null;
     },
-    arrangePane(herdr: HerdrClient, db: DatabaseSync, farm: string | null | undefined, pane: string, fresh: boolean) {
+    arrangePane(herdr: HerdrClient, db: DatabaseSync, farm: string | null | undefined, pane: string, fresh: boolean,
+      onMove?: (old: string, now: string) => void) {
       return gridArrange(
         new HerdrPanes(herdr),
         farm ?? undefined,
         { panes: [pane] },
         fresh ? [] : deferredStatuses(db),
+        onMove,
       );
     },
   };

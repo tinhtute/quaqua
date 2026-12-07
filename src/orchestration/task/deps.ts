@@ -21,7 +21,12 @@ export interface SpawnCommandDeps extends SpawnDeps {
   installHook(harness: string, worktree: string, workspace: string, confirmGuardAllow: string): void | Promise<void>;
   checkReviewPair(db: DatabaseSync, builder: string, reviewer: string): void;
   farmId(runsDir: string): string | null | undefined;
-  arrangePane(herdr: HerdrClient, db: DatabaseSync, farm: string | null | undefined, pane: string, fresh: boolean):
+  /**
+   * Places one pane and reports its progress. `onMove` is called for every move that lands, before
+   * the next step can throw, so the caller can follow a pane that is renumbered by a move.
+   */
+  arrangePane(herdr: HerdrClient, db: DatabaseSync, farm: string | null | undefined, pane: string, fresh: boolean,
+    onMove?: (old: string, now: string) => void):
     Promise<{ moved: readonly (readonly [string, string])[]; unplaced: readonly string[] }>;
 }
 

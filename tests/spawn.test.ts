@@ -8,6 +8,7 @@ import { seed } from "../src/governance/config/index.js";
 import { openDb } from "../src/core/db/index.js";
 import { DB_FILE } from "../src/core/db/path.js";
 import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
+import { createSpawnCommandDeps } from "../src/cli/modules.js";
 import { TestWorkspace } from "./testkit/index.js";
 import { checkReviewModel, runLead, runWorker, workerSpawnAs, workerSpawnWith, type Ctx } from "../src/orchestration/task/spawn_cmd.js";
 import { liveHarness, spawnWith, type SpawnSpec } from "../src/orchestration/task/spawn.js";
@@ -328,6 +329,59 @@ describe("spawn pane rollback", () => {
       ({ moved: [[pane, moved]], unplaced: [moved] }));
     await expect(worker("sude-one")).rejects.toThrow("the move changed nothing");
     expect(herdr.closedPanes()).toEqual([moved]);
+  });
+});
+
+describe("spawn pane rollback through the real grid arrange", () => {
+  const panes = () => herdr.paneLabels().map(([id]) => id);
+  // The real arrangePane wiring from src/cli/modules.ts, so the onMove hand-off is under test.
+  beforeEach(() => { ctx.deps.arrangePane = createSpawnCommandDeps().arrangePane; });
+
+  it("closes the pane at the id a move gave it when arrange throws after the move", async () => {
+    // herdr scopes pane ids to a workspace: a move that lands the pane elsewhere renumbers it, and
+    // the pane list right after the move times out. The close has to follow the move, not the split.
+    herdr.renumberOnMove();
+    herdr.throwAfterMove("ETIMEDOUT");
+    const err = await worker("sude-one").then(() => undefined, (e: Error) => e);
+    expect(err?.message).toContain("herdr could not place the pane: fake transport error: ETIMEDOUT");
+    expect(err?.message).not.toContain("was left open");
+    const [now] = herdr.movedTo();
+    expect(now).toBeString();
+    expect(herdr.closedPanes()).toEqual([now!]);
+    expect(panes()).toEqual([ctx.anchor!]);
+    expect(agent("sude-one")).toBeUndefined();
+  });
+
+  it("keeps the pane's own id when the reported moves include another pane's", async () => {
+    // `quaqua grid arrange` reports every pane it moved; only the pair whose old id is this
+    // pane's follows the id the rollback closes.
+    const own = herdr.seedPane("workers"), other = herdr.seedPane("main"), far = herdr.seedPane("elsewhere");
+    vi.spyOn(ctx.deps, "arrangePane").mockImplementationOnce(async (_h, _db, _farm, pane) =>
+      ({ moved: [[pane, own], [other, far]], unplaced: [own] }));
+    await expect(worker("sude-one")).rejects.toThrow("the move changed nothing");
+    expect(herdr.closedPanes()).toEqual([own]);
+  });
+
+  it("closes the pane it split when the agent row cannot be written after a good start", async () => {
+    const started = vi.spyOn(herdr, "agentStart");
+    db.exec("CREATE TRIGGER no_agent_row BEFORE INSERT ON agent BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    await expect(worker("sude-one")).rejects.toThrow("database: disk full");
+    expect(started).toHaveBeenCalledTimes(1);
+    expect(agent("sude-one")).toBeUndefined();
+    expect(herdr.closedPanes()).toHaveLength(1);
+    expect(panes()).toEqual([ctx.anchor!]);
+  });
+
+  it("leaves a reused pane open when its tag or its arrange fails", async () => {
+    const first = await worker("sude-one");
+    herdr.setReply(Verb.PaneReportMetadata, Reply.err("bad_token"));
+    await expect(worker("sude-one")).rejects.toThrow("herdr refused the pane tokens: bad_token");
+    expect(herdr.closedPanes()).toEqual([]);
+    herdr.clearOverrides();
+    vi.spyOn(ctx.deps, "arrangePane").mockRejectedValueOnce(new Error("grid down"));
+    await expect(worker("sude-one")).rejects.toThrow("herdr could not place the pane: grid down");
+    expect(herdr.closedPanes()).toEqual([]);
+    expect(panes()).toEqual([ctx.anchor!, first.pane]);
   });
 });
 

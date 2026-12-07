@@ -96,18 +96,23 @@ async function preparePane(ctx: Ctx, name: string, cwd: string, tokens: readonly
   const created = existing === undefined;
   const all = farm != null ? [...tokens, ["grid_farm", farm] as const] : tokens;
   let now = pane;   // after any move: the id this spawn now owns
+  // A move that lands can renumber the pane before a later read or move throws, so each landed
+  // move updates the id the rollback will close. Other panes move through the same callback; only
+  // a move of the id this spawn holds follows it.
+  const track = (old: string, moved: string): void => { if (old === now) now = moved; };
   try {
     const reply = await ctx.herdr.paneReportMetadata(pane, "quaqua", all, display)
       .catch((err: unknown) => { throw new Error(`herdr could not tag the pane: ${message(err)}`); });
     if (!reply.ok) throw new Error(`herdr refused the pane tokens: ${reply.errorCode() ?? reply.body}`);
-    const placed = await ctx.deps.arrangePane(ctx.herdr, ctx.db, farm, pane, created)
+    const placed = await ctx.deps.arrangePane(ctx.herdr, ctx.db, farm, pane, created, track)
       .catch((err: unknown) => { throw new Error(`herdr could not place the pane: ${message(err)}`); });
-    now = placed.moved.at(-1)?.[1] ?? pane;
+    // Replaying the reported moves applies the same rule when a caller answers without the callback.
+    now = placed.moved.reduce((id, [old, moved]) => (old === id ? moved : id), now);
     if (placed.unplaced.includes(now)) throw new Error(`herdr could not place pane ${now} in its grid tab (the move changed nothing)`);
   } catch (err) {
     // A pane this spawn split is this spawn's to take back, whatever failed before the start; a
-    // reused one belongs to the agent already in it. A move that threw may have renumbered the
-    // pane, so the close falls back to the pre-move id and reports when it cannot land.
+    // reused one belongs to the agent already in it. `now` follows every move that landed, so a
+    // placement that threw after a move still closes the id the pane holds, and reports if not.
     fail(`${message(err)}${created ? await closeFreshPane(ctx.herdr, now) : ""}`);
   }
   return { pane: now, created };
