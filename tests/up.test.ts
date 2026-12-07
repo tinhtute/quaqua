@@ -10,7 +10,7 @@ import { openDb } from "../src/core/db/index.js";
 import { socketPath } from "../src/core/rpc/index.js";
 import { COS_START_DEADLINE_MS, farmOf } from "../src/governance/identity/index.js";
 import { TestWorkspace } from "./testkit/index.js";
-import { CliUp, CONFIRM_GUARD_KEY, agentInPaneJson, cosPane, up, upCmd, type UpHost } from "../src/orchestration/up/index.js";
+import { CliUp, CONFIRM_GUARD_KEY, agentInPaneJson, cosPane, restorablePanes, up, upCmd, type UpHost } from "../src/orchestration/up/index.js";
 import { COS_START, registerProcFacts, startCos } from "../src/governance/identity/index.js";
 import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
 import { PRINCIPAL } from "../src/core/contracts/index.js";
@@ -36,6 +36,7 @@ function hosts() {
     createWorkspace: vi.fn<UpHost["createWorkspace"]>(() => ({ id: "w1" })),
     cosPane: vi.fn<UpHost["cosPane"]>(() => ({ pane: "p1", live: false })),
     agentInPane: vi.fn<UpHost["agentInPane"]>(() => null),
+    restoreView: vi.fn<UpHost["restoreView"]>(() => ({ pending: false, agent: false })),
     prepare: vi.fn<UpHost["prepare"]>(() => null),
     focus: vi.fn<UpHost["focus"]>(),
     attach: vi.fn<UpHost["attach"]>(),
@@ -500,4 +501,87 @@ it("delegates service detection and startup to systemd or launchd", () => {
     mac.startUnit();
     expect(runner.run).toHaveBeenLastCalledWith("launchctl", ["kickstart", "gui/501/com.quaqua.daemon"]);
   } finally { ws.cleanup(); }
+});
+
+// herdr 0.9.5 lists a saved pane and its agent about a second before it spawns the
+// pane's shell and relaunches the agent there itself. Until then `pane process-info`
+// answers pane_not_found, so the daemon's scan skips the pane: it finds no harness to
+// adopt, or only some of them, and a start is refused.
+it("asks for no adoption while herdr still restores panes, then adopts the agent it brought back", async () => {
+  const { host, daemon } = hosts();
+  host.sessionRunning.mockReturnValue(false);
+  daemon.wait = () => ({ deadlineMs: 10_000, pollMs: 600 });
+  host.restoreView
+    .mockReturnValueOnce({ pending: true, agent: true })
+    .mockReturnValueOnce({ pending: true, agent: true })
+    .mockReturnValue({ pending: false, agent: true });
+  daemon.cosAdopt
+    .mockResolvedValueOnce({ kind: "none", pane: null, pid: null })
+    .mockResolvedValueOnce({ kind: "adopted", pane: "p1", pid: 42 });
+  expect(await up(host, daemon)).toBe("adopted");
+  // Two polls of a partial restore pass before the scan is asked at all.
+  expect(daemon.sleep.mock.invocationCallOrder[1]).toBeLessThan(daemon.cosAdopt.mock.invocationCallOrder[0]!);
+  expect(daemon.cosAdopt).toHaveBeenCalledTimes(2);
+  expect(daemon.cosStart).not.toHaveBeenCalled();
+});
+
+it("stops waiting for herdr's agent at the wait budget and lets the daemon answer the start", async () => {
+  const { host, daemon } = hosts();
+  host.sessionRunning.mockReturnValue(false);
+  host.restoreView.mockReturnValue({ pending: false, agent: true });
+  expect(await up(host, daemon)).toBe("fresh");
+  // deadlineMs 1000, pollMs 600: the first ask, one after 600 ms, one at the deadline.
+  expect(daemon.cosAdopt).toHaveBeenCalledTimes(3);
+  expect(daemon.sleep.mock.calls.map(([ms]) => ms)).toEqual([600, 400]);
+  expect(daemon.cosStart).toHaveBeenCalledTimes(1);
+});
+
+it("gives a restore that never finishes the same budget, then asks once", async () => {
+  const { host, daemon } = hosts();
+  host.sessionRunning.mockReturnValue(false);
+  host.restoreView.mockReturnValue({ pending: true, agent: false });
+  expect(await up(host, daemon)).toBe("fresh");
+  expect(daemon.sleep.mock.calls.map(([ms]) => ms)).toEqual([600, 400]);
+  expect(daemon.cosAdopt).toHaveBeenCalledTimes(1);
+  expect(daemon.cosStart).toHaveBeenCalledTimes(1);
+});
+
+it("keeps waiting when herdr does not answer and starts once the agent is gone from the pane", async () => {
+  const { host, daemon } = hosts();
+  host.sessionRunning.mockReturnValue(false);
+  daemon.wait = () => ({ deadlineMs: 10_000, pollMs: 600 });
+  host.restoreView
+    .mockReturnValueOnce({ pending: false, agent: true })
+    .mockReturnValueOnce(null)
+    .mockReturnValueOnce({ pending: false, agent: true })
+    .mockReturnValue({ pending: false, agent: false });
+  expect(await up(host, daemon)).toBe("fresh");
+  expect(daemon.cosAdopt).toHaveBeenCalledTimes(3);
+  expect(daemon.sleep.mock.calls.map(([ms]) => ms)).toEqual([600, 600]);
+  expect(daemon.cosStart).toHaveBeenCalledTimes(1);
+});
+
+it("does not wait on a session that was already running, or on a restored pane with no agent", async () => {
+  const running = hosts();
+  running.host.restoreView.mockReturnValue({ pending: true, agent: true });
+  expect(await up(running.host, running.daemon)).toBe("fresh");
+  expect(running.host.restoreView).not.toHaveBeenCalled();
+  expect(running.daemon.cosAdopt).toHaveBeenCalledTimes(1);
+  expect(running.daemon.sleep).not.toHaveBeenCalled();
+  const empty = hosts();
+  empty.host.sessionRunning.mockReturnValue(false);
+  expect(await up(empty.host, empty.daemon)).toBe("fresh");
+  expect(empty.daemon.cosAdopt).toHaveBeenCalledTimes(1);
+  expect(empty.daemon.sleep).not.toHaveBeenCalled();
+});
+
+it("counts as restorable every listed pane herdr did not give up on", () => {
+  const body = JSON.stringify({ result: { panes: [
+    { pane_id: "w1:p1", agent: "claude" },
+    { pane_id: "w1:p2", restore_error: "Saved directory is unavailable." },
+    { pane_id: "w2:p3", foreground_cwd: "/scratch" },
+    { agent: "claude" },
+  ] } });
+  expect(restorablePanes(body)).toEqual(["w1:p1", "w2:p3"]);
+  expect(restorablePanes("not json")).toEqual([]);
 });
