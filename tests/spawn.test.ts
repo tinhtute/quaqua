@@ -271,6 +271,66 @@ describe("lead spawn", () => {
   });
 });
 
+describe("spawn pane rollback", () => {
+  const panes = () => herdr.paneLabels().map(([id]) => id);
+  it.each(["agent_name_taken", "agent_pane_busy", "timeout", "agent_not_ready"])(
+    "closes the pane it split when the start is refused with %s", async (code) => {
+      herdr.refuseNextStart(code);
+      await expect(worker("sude-one")).rejects.toThrow(`herdr refused the start: ${code}`);
+      expect(agent("sude-one")).toBeUndefined();
+      expect(herdr.closedPanes()).toHaveLength(1);
+      expect(panes()).toEqual([ctx.anchor!]);
+    });
+  it("closes the pane it split when the start throws", async () => {
+    herdr.setFault(Verb.Start, "EIO");
+    await expect(worker("sude-one")).rejects.toThrow("herdr could not be run: fake transport error: EIO");
+    expect(herdr.closedPanes()).toHaveLength(1);
+    expect(panes()).toEqual([ctx.anchor!]);
+  });
+  it("closes the lead's pane it split when its start is refused", async () => {
+    project();
+    herdr.refuseNextStart("agent_pane_busy");
+    await expect(runLead(ctx, ["example"])).rejects.toThrow("herdr refused the start: agent_pane_busy");
+    expect(agent("example-lead")).toBeUndefined();
+    expect(herdr.closedPanes()).toHaveLength(1);
+    expect(panes()).toEqual([ctx.anchor!]);
+  });
+  it("never closes the pane an earlier agent already sits in", async () => {
+    const first = await worker("sude-one");
+    herdr.refuseNextStart("agent_name_taken");
+    await expect(worker("sude-one")).rejects.toThrow("herdr refused the start: agent_name_taken");
+    expect(herdr.closedPanes()).toEqual([]);
+    expect(panes()).toEqual([ctx.anchor!, first.pane]);
+  });
+  it("reports a failed close without hiding the refusal", async () => {
+    herdr.setReply(Verb.PaneClose, Reply.err("pane_busy"));
+    herdr.refuseNextStart("agent_name_taken");
+    const err = await worker("sude-one").then(() => undefined, (e: Error) => e);
+    expect(err?.message).toStartWith("herdr refused the start: agent_name_taken");
+    expect(err?.message).toContain("was left open: pane_busy");
+    expect(herdr.closedPanes()).toEqual([]);
+    expect(panes()).toHaveLength(2);
+  });
+  it("closes the split pane when tagging or placing it fails", async () => {
+    herdr.setReply(Verb.PaneReportMetadata, Reply.err("bad_token"));
+    await expect(worker("sude-one")).rejects.toThrow("herdr refused the pane tokens: bad_token");
+    expect(panes()).toEqual([ctx.anchor!]);
+    herdr.clearOverrides();
+    vi.spyOn(ctx.deps, "arrangePane").mockRejectedValueOnce(new Error("grid down"));
+    await expect(worker("sude-two")).rejects.toThrow("herdr could not place the pane: grid down");
+    expect(panes()).toEqual([ctx.anchor!]);
+  });
+  it("closes the pane at the id a move gave it, not the one split", async () => {
+    // herdr renumbers a pane when the move lands it; the fake cannot, so the renumbered id is a
+    // seeded pane and the close is checked against that id.
+    const moved = herdr.seedPane("workers");
+    vi.spyOn(ctx.deps, "arrangePane").mockImplementationOnce(async (_h, _db, _farm, pane) =>
+      ({ moved: [[pane, moved]], unplaced: [moved] }));
+    await expect(worker("sude-one")).rejects.toThrow("the move changed nothing");
+    expect(herdr.closedPanes()).toEqual([moved]);
+  });
+});
+
 describe("shared spawn path", () => {
   it("refuses a shared pane before asking herdr to start", async () => {
     const pane = herdr.seedPane("workers"), start = vi.spyOn(herdr, "agentStart");

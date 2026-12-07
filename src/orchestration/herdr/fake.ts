@@ -37,6 +37,8 @@ export class FakeHerdr implements HerdrClient {
   private readonly recordedNotifications: Array<[string, string, string | null]> = [];
   private readonly idleOn = new Map<string, string[]>();
   private blockNextStart = false;
+  private refuseStart: string | null = null;
+  private readonly closed: string[] = [];
   private failNext: string | null = null;
   private readonly faults = new Map<Verb, string>();
   private readonly replies = new Map<Verb, Reply>();
@@ -316,6 +318,16 @@ export class FakeHerdr implements HerdrClient {
     this.blockNextStart = block;
   }
 
+  /** The next `agentStart` refuses with `code`, as herdr does when the pane or the name is taken. */
+  refuseNextStart(code: string): void {
+    this.refuseStart = code;
+  }
+
+  /** Panes this fake closed, in order, so a test can tell a rollback from a leak. */
+  closedPanes(): readonly string[] {
+    return this.closed;
+  }
+
   prompts(): Array<[string, string]> {
     return [...this.recordedPrompts];
   }
@@ -351,6 +363,11 @@ export class FakeHerdr implements HerdrClient {
   ): Promise<Reply> {
     const canned = this.checkFault(Verb.Start);
     if (canned) return canned;
+    if (this.refuseStart !== null) {
+      const code = this.refuseStart;
+      this.refuseStart = null;
+      return Reply.err(code);
+    }
 
     const existing = this.agents.get(name);
     if (existing) {
@@ -541,6 +558,7 @@ export class FakeHerdr implements HerdrClient {
       if (a.pane === pane) this.agents.delete(name);
     }
     this.dropIfEmpty(tab);
+    this.closed.push(pane);
     return Reply.ok(JSON.stringify({ result: { closed: pane } }));
   }
 

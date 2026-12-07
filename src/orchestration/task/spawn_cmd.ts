@@ -75,19 +75,54 @@ async function newPane(ctx: Ctx, cwd: string): Promise<string> {
   if (!reply.ok) return fail(`herdr refused the split: ${reply.errorCode() ?? reply.body}`);
   return field(reply, "pane") ?? fail("herdr split reply has no pane id");
 }
-async function preparePane(ctx: Ctx, name: string, cwd: string, tokens: readonly (readonly [string, string])[], display?: string): Promise<string> {
+/** A pane this spawn landed on: `created` says whether the split that made it was this spawn's. */
+interface PreparedPane { pane: string; created: boolean }
+/**
+ * Closes a pane this spawn opened, and says so when the close itself fails. The fork's own error
+ * is what the operator needs to read, so a pane that outlived it is a footnote on that error.
+ */
+async function closeFreshPane(herdr: HerdrClient, pane: string): Promise<string> {
+  try {
+    const reply = await herdr.paneClose(pane);
+    return reply.ok ? "" : ` (pane ${pane} was left open: ${reply.errorCode() ?? reply.body})`;
+  } catch (err) {
+    return ` (pane ${pane} was left open: ${message(err)})`;
+  }
+}
+async function preparePane(ctx: Ctx, name: string, cwd: string, tokens: readonly (readonly [string, string])[], display?: string): Promise<PreparedPane> {
+  const farm = ctx.deps.farmId(ctx.runsDir);
   const existing = await existingPane(ctx.herdr, name);
   const pane = existing ?? await newPane(ctx, cwd);
-  const farm = ctx.deps.farmId(ctx.runsDir);
+  const created = existing === undefined;
   const all = farm != null ? [...tokens, ["grid_farm", farm] as const] : tokens;
-  const reply = await ctx.herdr.paneReportMetadata(pane, "quaqua", all, display)
-    .catch((err: unknown) => fail(`herdr could not tag the pane: ${message(err)}`));
-  if (!reply.ok) return fail(`herdr refused the pane tokens: ${reply.errorCode() ?? reply.body}`);
-  const placed = await ctx.deps.arrangePane(ctx.herdr, ctx.db, farm, pane, existing === undefined)
-    .catch((err: unknown) => fail(`herdr could not place the pane: ${message(err)}`));
-  const now = placed.moved.at(-1)?.[1] ?? pane;
-  if (placed.unplaced.includes(now)) return fail(`herdr could not place pane ${now} in its grid tab (the move changed nothing)`);
-  return now;
+  let now = pane;   // after any move: the id this spawn now owns
+  try {
+    const reply = await ctx.herdr.paneReportMetadata(pane, "quaqua", all, display)
+      .catch((err: unknown) => { throw new Error(`herdr could not tag the pane: ${message(err)}`); });
+    if (!reply.ok) throw new Error(`herdr refused the pane tokens: ${reply.errorCode() ?? reply.body}`);
+    const placed = await ctx.deps.arrangePane(ctx.herdr, ctx.db, farm, pane, created)
+      .catch((err: unknown) => { throw new Error(`herdr could not place the pane: ${message(err)}`); });
+    now = placed.moved.at(-1)?.[1] ?? pane;
+    if (placed.unplaced.includes(now)) throw new Error(`herdr could not place pane ${now} in its grid tab (the move changed nothing)`);
+  } catch (err) {
+    // A pane this spawn split is this spawn's to take back, whatever failed before the start; a
+    // reused one belongs to the agent already in it. A move that threw may have renumbered the
+    // pane, so the close falls back to the pre-move id and reports when it cannot land.
+    fail(`${message(err)}${created ? await closeFreshPane(ctx.herdr, now) : ""}`);
+  }
+  return { pane: now, created };
+}
+/**
+ * Starts the agent on a prepared pane, and takes the pane back when this spawn split it and the
+ * start then failed: herdr can refuse (`agent_pane_busy`, `timeout`, `agent_name_taken`) or the
+ * call can throw, and either way a pane nothing ever started in would stay open for good.
+ */
+async function startInPane<T>(ctx: Ctx, prepared: PreparedPane, start: () => Promise<T>): Promise<T> {
+  try {
+    return await start();
+  } catch (err) {
+    return fail(message(err) + (prepared.created ? await closeFreshPane(ctx.herdr, prepared.pane) : ""));
+  }
 }
 
 const openAgent = (db: DatabaseSync, name: string) => wrap(() => db.prepare(
@@ -261,12 +296,13 @@ export async function spawnPlaced(ctx: Ctx, p: Placed): Promise<WorkerSpawned> {
   side("repo", repo + "\n");
   if (p.recordBase !== undefined) side("base", p.recordBase + "\n");
   if (p.review) side("review", "1\n");
-  const pane = await preparePane(ctx, name, worktree, [
+  const prepared = await preparePane(ctx, name, worktree, [
     ["grid_role", "worker"], ["grid_group", baseName(repo)], ["grid_owner", p.owner],
     ["grid_tab", `${p.slug}-workers`], ["grid_ready", "1"],
   ]);
-  await spawnRooted(ctx.db, ctx.herdr, ctx.deps, { name, kind, role: "peer", pane,
-    projectId: p.projectId, spawnerId: p.spawnerId }, ctx.nowMs, worktree).catch((err: unknown) => fail(message(err)));
+  const { pane } = prepared;
+  await startInPane(ctx, prepared, () => spawnRooted(ctx.db, ctx.herdr, ctx.deps, { name, kind, role: "peer", pane,
+    projectId: p.projectId, spawnerId: p.spawnerId }, ctx.nowMs, worktree));
   return { name, kind, pane, worktree, branch };
 }
 
@@ -295,11 +331,12 @@ export async function runLead(ctx: Ctx, args: readonly string[]): Promise<LeadSp
   const wt = worktreeOf(repo, name);
   ensureWorktree(repo, wt, integBranch, "HEAD");
   wrap(() => ctx.db.prepare("UPDATE project SET integ_branch = ? WHERE id = ?").run(integBranch, pid), "database: ");
-  const pane = await preparePane(ctx, name, wt, [
+  const prepared = await preparePane(ctx, name, wt, [
     ["grid_role", "lead"], ["grid_group", slug], ["grid_owner", "cos"], ["grid_tab", name], ["grid_ready", "1"],
   ], name);
-  await spawn(ctx.db, ctx.herdr, ctx.deps, { name, kind, pane, role: "lead", projectId: pid, spawnerId: caller?.id ?? null },
-    ctx.nowMs).catch((err: unknown) => fail(message(err)));
+  const { pane } = prepared;
+  await startInPane(ctx, prepared, () => spawn(ctx.db, ctx.herdr, ctx.deps, { name, kind, pane, role: "lead", projectId: pid,
+    spawnerId: caller?.id ?? null }, ctx.nowMs));
   const readyEnv = process.env.QQ_LEAD_READY_MS ?? "";
   const ms = (/^\+?[0-9]+$/.test(readyEnv) && uint(Number(readyEnv))) || 300_000;
   if (!(await ctx.herdr.agentWait(name, ["idle", "done"], ms).catch(() => undefined))?.ok) {
