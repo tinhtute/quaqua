@@ -18,7 +18,9 @@ export function launchFrom(conn: DatabaseSync): CosLaunch {
 }
 
 export async function up(host: UpHost, daemon: DaemonHost): Promise<Cos> {
-  if (!(await host.sessionRunning())) {
+  // A session this call started is one herdr is still restoring from its saved state.
+  const restoring = !(await host.sessionRunning());
+  if (restoring) {
     try { await host.startSession(); } catch (error) { throw new CliError(EXIT_UNREACHABLE, message(error)); }
     host.line(`quaqua up: started the herdr session '${host.name()}'`);
   }
@@ -40,7 +42,7 @@ export async function up(host: UpHost, daemon: DaemonHost): Promise<Cos> {
   let cosPane: CosPane;
   try { cosPane = await host.cosPane(workspace.id, recorded); }
   catch (error) { throw new CliError(EXIT_UNREACHABLE, `workspace '${workspace.id}': ${message(error)}`); }
-  const cos = await ensureCos(host, daemon, launch, cosPane, recorded?.agentSession || null);
+  const cos = await ensureCos(host, daemon, launch, cosPane, recorded?.agentSession || null, restoring);
   try { await host.focus(cosPane.pane); } catch (error) {
     host.line(`quaqua up: the CoS is up in pane ${cosPane.pane} but focusing it failed (${message(error)})`);
   }
@@ -61,11 +63,41 @@ async function ensureCos(
   launch: CosLaunch,
   { pane }: CosPane,
   resume: string | null,
+  restoring: boolean,
 ): Promise<Cos> {
+  // A herdr that just started lists its saved panes and their agents before it spawns
+  // each pane's shell and relaunches the agent there itself. The daemon's scan skips a
+  // pane with no process yet, so until every pane is back it sees no harness, or only
+  // some of them, and a start is refused. Both waits share one budget.
+  const { deadlineMs, pollMs } = daemon.wait();
+  const begin = daemon.now();
+  const pause = async (): Promise<boolean> => {
+    const left = deadlineMs - Math.max(0, daemon.now() - begin);
+    if (left <= 0) return false;
+    await daemon.sleep(Math.min(pollMs, left));
+    return true;
+  };
+  if (restoring) {
+    let said = false;
+    // No answer from herdr is not a finished restore.
+    while ((await host.restoreView(pane))?.pending !== false) {
+      if (!said) {
+        host.line(`quaqua up: herdr is still restoring its panes; waiting up to ${Math.ceil(deadlineMs / 1000)}s for them`);
+        said = true;
+      }
+      if (!(await pause())) break;
+    }
+  }
   // The daemon's kernel scan decides first: one harness already running in the
   // workspace root is adopted, whoever launched it (a herdr restart, a hand
   // relaunch, a reboot). The caller names no pane, so nothing here picks the CoS.
-  const adopted = await daemon.cosAdopt();
+  let adopted = await daemon.cosAdopt();
+  // The pane is back but its agent may still be booting: while herdr lists one there
+  // and the scan finds none, a start would land on top of herdr's own relaunch.
+  while (restoring && adopted.kind === "none" && (await host.restoreView(pane))?.agent !== false) {
+    if (!(await pause())) break;
+    adopted = await daemon.cosAdopt();
+  }
   if (adopted.kind === "adopted") {
     host.line(`quaqua up: adopted the CoS already running in pane ${adopted.pane}`);
     return "adopted";

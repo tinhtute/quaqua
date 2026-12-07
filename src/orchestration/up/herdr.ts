@@ -21,6 +21,8 @@ export interface Workspace { id: string }
 export interface Agent { name: string | null; pane: string; status: string; session: string | null }
 export interface CosPane { pane: string; live: boolean }
 export interface PaneLists { panes: string; tabs: string; agents: string }
+/** What herdr shows of a restore: a pane it has yet to spawn, an agent it lists in the CoS pane. */
+export interface RestoreView { pending: boolean; agent: boolean }
 
 function result(body: unknown): Record<string, unknown> | undefined {
   return object(object(body)?.result);
@@ -71,6 +73,17 @@ export function cosPane(lists: PaneLists, workspace: string, recorded?: CosIdent
 }
 
 /**
+ * The panes herdr will bring back after a restart: every listed pane but the ones it
+ * gave up on, which carry a `restore_error` and never get a process.
+ */
+export function restorablePanes(body: string): string[] {
+  return list(result(json(body))?.panes).map(object)
+    .filter((pane) => pane?.restore_error === undefined)
+    .map((pane) => field(pane?.pane_id))
+    .filter((id): id is string => id !== null);
+}
+
+/**
  * `limits.pi_confirm_guard_allow`, the key `spawn_cmd` reads as
  * `CONFIRM_GUARD_KEY`. Restated instead of imported: that module pulls the CLI
  * in, and the CLI pulls this one.
@@ -90,6 +103,8 @@ export interface UpHost {
   createWorkspace(label: string, cwd: string): Effect<Workspace>;
   cosPane(workspace: string, recorded: CosIdentity | null): Effect<CosPane>;
   agentInPane(pane: string): Effect<Agent | null>;
+  /** herdr's restore as it stands for the CoS pane; null when herdr gave no answer. */
+  restoreView(pane: string): Effect<RestoreView | null>;
   /** Install the hook the launch names into the workspace root; null when the harness boots without one. */
   prepare(harness: string): Effect<string | null>;
   focus(pane: string): Effect<void>;
@@ -236,6 +251,20 @@ export class CliUp implements UpHost {
   async agentInPane(pane: string): Promise<Agent | null> {
     const reply = await this.herdr(["agent", "list"]).catch(() => null);
     return reply?.ok ? agentInPaneJson(reply.body, pane) : null;
+  }
+
+  async restoreView(pane: string): Promise<RestoreView | null> {
+    try {
+      const [panes, agents] = await Promise.all([this.herdr(["pane", "list"]), this.herdr(["agent", "list"])]);
+      if (!panes.ok || !agents.ok) return null;
+      // The daemon's scan reads each pane with this call, so a pane that does not
+      // answer it yet is one the scan would skip.
+      const answers = await Promise.all(restorablePanes(panes.body).map((id) =>
+        this.herdr(["pane", "process-info", "--pane", id]).then((reply) => reply.ok, () => false)));
+      return { pending: answers.includes(false), agent: agentInPaneJson(agents.body, pane) !== null };
+    } catch {
+      return null;
+    }
   }
 
   /**
