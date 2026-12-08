@@ -37,6 +37,8 @@ export class FakeHerdr implements HerdrClient {
   private readonly recordedNotifications: Array<[string, string, string | null]> = [];
   private readonly idleOn = new Map<string, string[]>();
   private blockNextStart = false;
+  private refuseStart: string | null = null;
+  private readonly closed: string[] = [];
   private failNext: string | null = null;
   private readonly faults = new Map<Verb, string>();
   private readonly replies = new Map<Verb, Reply>();
@@ -57,6 +59,9 @@ export class FakeHerdr implements HerdrClient {
   private readonly tabWs = new Map<string, string>();
   private readonly order: string[] = [];
   private readonly seededStatus = new Map<string, string>();
+  private readonly movedIds: string[] = [];
+  private renumberMoves = false;
+  private afterMoveFault: string | null = null;
   private readonly moves: Array<[string, MoveTo]> = [];
   private readonly tree = new Map<number, Child[]>();
   private readonly comms = new Map<number, string>();
@@ -316,6 +321,34 @@ export class FakeHerdr implements HerdrClient {
     this.blockNextStart = block;
   }
 
+  /** The next `agentStart` refuses with `code`, as herdr does when the pane or the name is taken. */
+  refuseNextStart(code: string): void {
+    this.refuseStart = code;
+  }
+
+  /** Panes this fake closed, in order, so a test can tell a rollback from a leak. */
+  closedPanes(): readonly string[] {
+    return this.closed;
+  }
+
+  /**
+   * herdr scopes pane ids to a workspace, so a move that crosses workspaces renames the pane. This
+   * makes the fake do the same: every landed move hands the pane a fresh id, which it returns.
+   */
+  renumberOnMove(on = true): void {
+    this.renumberMoves = on;
+  }
+
+  /** The move lands, and the `pane list` that follows throws `code`, as a transport timeout would. */
+  throwAfterMove(code: string): void {
+    this.afterMoveFault = code;
+  }
+
+  /** The id each landed move left its pane at, in order, so a test can name a renumbered pane. */
+  movedTo(): readonly string[] {
+    return [...this.movedIds];
+  }
+
   prompts(): Array<[string, string]> {
     return [...this.recordedPrompts];
   }
@@ -351,6 +384,11 @@ export class FakeHerdr implements HerdrClient {
   ): Promise<Reply> {
     const canned = this.checkFault(Verb.Start);
     if (canned) return canned;
+    if (this.refuseStart !== null) {
+      const code = this.refuseStart;
+      this.refuseStart = null;
+      return Reply.err(code);
+    }
 
     const existing = this.agents.get(name);
     if (existing) {
@@ -541,6 +579,7 @@ export class FakeHerdr implements HerdrClient {
       if (a.pane === pane) this.agents.delete(name);
     }
     this.dropIfEmpty(tab);
+    this.closed.push(pane);
     return Reply.ok(JSON.stringify({ result: { closed: pane } }));
   }
 
@@ -639,8 +678,41 @@ export class FakeHerdr implements HerdrClient {
     } else {
       this.panes.set(pane, to.tab);
     }
+    const landed = this.renumberMoves ? this.renumberPane(pane) : pane;
+    this.movedIds.push(landed);
     this.dropIfEmpty(oldTab);
-    return Reply.ok(JSON.stringify({ result: { pane_id: pane, tab_id: this.panes.get(pane) } }));
+    if (this.afterMoveFault !== null) {
+      this.faults.set(Verb.PaneList, this.afterMoveFault);
+      this.afterMoveFault = null;
+    }
+    return Reply.ok(JSON.stringify({ result: { pane_id: landed, tab_id: this.panes.get(landed) } }));
+  }
+
+  /** Gives a pane a fresh id, carrying every per-pane map across, as a move to another workspace does. */
+  private renumberPane(pane: string): string {
+    this.nextId += 1;
+    const now = `p${this.nextId}`;
+    const tab = this.panes.get(pane)!;
+    this.panes.delete(pane);
+    this.panes.set(now, tab);
+    this.order.splice(this.order.indexOf(pane), 1, now);
+    const carry = <T,>(map: Map<string, T>): void => {
+      const value = map.get(pane);
+      if (value === undefined) return;
+      map.delete(pane);
+      map.set(now, value);
+    };
+    carry(this.text);
+    carry(this.textScript);
+    carry(this.foreign);
+    carry(this.meta);
+    carry(this.pids);
+    carry(this.sessions);
+    carry(this.seededStatus);
+    for (const agent of this.agents.values()) {
+      if (agent.pane === pane) agent.pane = now;
+    }
+    return now;
   }
 
   async workspaceList(): Promise<Reply> {
