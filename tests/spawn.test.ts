@@ -4,7 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "../src/core/db/sqlite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { refusals, refuse } from "../src/governance/authority/policy.js";
-import { seed, setConfig as configSet } from "../src/governance/config/index.js";
+import { execConfig as configExec, seed } from "../src/governance/config/index.js";
 import { openDb } from "../src/core/db/index.js";
 import { DB_FILE } from "../src/core/db/path.js";
 import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
@@ -137,13 +137,13 @@ describe("worker spawn", () => {
     setting("limits.max_workers_per_orchestrator", 0);
     await expect(runWorker(leadCtx, ["sude-over", "sude", repo])).rejects.toThrow("limits.max_workers_per_orchestrator");
   });
-  it("takes the project worker cap from the config database, so the N+1th spawn refuses", async () => {
+  it("takes the project worker cap from `quaqua config set`, so the N+1th spawn refuses", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await worker("sude-one");
-    configSet(db, "projects.example.max_workers_per_orchestrator", "2");
+    expect(configExec(db, ["set", "projects.example.max_workers_per_orchestrator", "2"])).toBe("set projects.example.max_workers_per_orchestrator");
     await worker("sude-two");
     await expect(worker("sude-three")).rejects.toThrow("worker cap 2 reached (2 active, projects.example.max_workers_per_orchestrator)");
-    configSet(db, "projects.example.max_workers_per_orchestrator", "3");
+    configExec(db, ["set", "projects.example.max_workers_per_orchestrator", "3"]);
     await worker("sude-three");
     await expect(worker("sude-four")).rejects.toThrow("worker cap 3 reached (3 active, projects.example.max_workers_per_orchestrator)");
   });
