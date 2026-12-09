@@ -5,10 +5,11 @@ import { CliError, rpcCall, type CliEnv, type Install } from "../../cli/index.js
 import { AGENT_ONLY, type DaemonCtx } from "../../core/contracts/index.js";
 import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../../core/rpc/index.js";
 import { changedKeys, conflicts, diff, exportTable, exportToml, type Change } from "./export.js";
-import { ACTIVE_PROFILE, badType, COS_KEYS, invalid, isRole, isTable, KIND_FIELDS, parse, parseOverride, roleList, SETTING_SECTIONS, unknownKind, unknownRole, validate } from "./parse.js";
+import { DEFAULTED_KEYS, engineDefault } from "./defaults.js";
+import { ACTIVE_PROFILE, badType, capProblem, ConfigError, COS_KEYS, invalid, isCapKey, isRole, isTable, KIND_FIELDS, parse, parseOverride, roleList, SETTING_SECTIONS, unknownKind, unknownRole, validate } from "./parse.js";
 import {
   baseKind, baseRoster, envProfile, onCostCap, purposeKind, purposes, putSetting, reviewers, rosterAs,
-  setting, standIn, storedHarnesses, storedParsed, storedProfiles, transaction, writeEdge, writeFallback,
+  setting, settingOrDefault, standIn, storedHarnesses, storedParsed, storedProfiles, transaction, writeEdge, writeFallback,
   writeHarnesses, writeKind, writeProfiles, writePurpose, writeReviewers, type Kind,
 } from "./store.js";
 
@@ -40,11 +41,16 @@ export function getConfig(db: DatabaseSync, key?: string): JsonValue {
   const no = (): never => { throw fail("no such key '" + key + "'"); };
   if (key === undefined) {
     const settings = db.prepare("SELECT key, value_json FROM setting ORDER BY key").all() as { key: string; value_json: string }[];
+    const stored = new Map(settings.map(({ key, value_json }) => [key, JSON.parse(value_json) as JsonValue]));
+    for (const key of DEFAULTED_KEYS) {
+      const value = engineDefault(key);
+      if (value !== undefined && !stored.has(key)) stored.set(key, value);
+    }
     return {
       kinds: Object.fromEntries(baseRoster(db).map(k => [k.name, kindJson(db, k)])),
       purposes: Object.fromEntries(purposes(db)),
       reviewers: reviewers(db),
-      settings: Object.fromEntries(settings.map(({ key, value_json }) => [key, JSON.parse(value_json) as JsonValue])),
+      settings: Object.fromEntries([...stored].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)),
     };
   }
   if (key === "reviewers" || key === "strategy.default_reviewer") return reviewers(db);
@@ -60,7 +66,7 @@ export function getConfig(db: DatabaseSync, key?: string): JsonValue {
     }]));
   }
   if (key.startsWith("purpose.")) return purposeKind(db, key.slice(8)) ?? no();
-  const value = setting(db, key);
+  const value = settingOrDefault(db, key);
   return value === undefined ? no() : value;
 }
 
@@ -132,6 +138,10 @@ function settingKey(key: string): boolean {
 
 function editSetting(db: DatabaseSync, key: string, value: JsonValue): void {
   const [sec, role, field] = key.split(".");
+  if (isCapKey(key)) {
+    const problem = capProblem(key, value);
+    if (problem !== null) throw new ConfigError(problem);
+  }
   if (sec === "roles") {
     if (field === "can_prompt") value = roleList(key, value);
     if (field === "max_peers" && (typeof value !== "number" || !Number.isInteger(value) || value < 0)) badType(key, "integer");

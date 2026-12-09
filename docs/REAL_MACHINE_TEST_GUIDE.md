@@ -56,7 +56,7 @@ Chạy bằng workspace Git thử nghiệm riêng (`git init`):
 
 ---
 
-## 2. Kiểm thử `authority`, PreToolUse gate, `grant.*`, `push`, và `WORKSPACE_PROTOCOL.md` (T3)
+## 2. Kiểm thử `authority`, PreToolUse gate, `grant.*`, `push`, và giới hạn worker theo config (T3)
 
 Chạy trong workspace thử nghiệm đã có daemon và một Git remote cục bộ dùng một lần:
 
@@ -81,9 +81,12 @@ Chạy trong workspace thử nghiệm đã có daemon và một Git remote cục
    - Xác nhận cùng yêu cầu từ Peer hoặc harness generic bị từ chối, nhánh mặc định bị từ chối, và remote chưa có HEAD bị từ chối.
    - Đối chiếu nhật ký `authority:refusals`.
 
-5. **Protocol giới hạn worker (`WORKSPACE_PROTOCOL.md`)**
-   - Commit `WORKSPACE_PROTOCOL.md` lên nhánh mặc định của repo thử với `worker_cap = 2` trong khối TOML; thử spawn Peer thứ ba (kể cả qua CoS hoặc spawner khác).
-   - Xác nhận giới hạn thấp hơn thắng, reopen không tính là spawn mới, protocol lỗi ngăn spawn, và phần Notes chỉ xuất hiện trong prompt Lead.
+5. **Giới hạn worker (config database)**
+   - `quaqua config set projects.<slug>.max_workers 2` (thay `<slug>` bằng dự án thử); thử spawn Peer thứ ba (kể cả qua CoS hoặc spawner khác).
+   - Xác nhận giới hạn lấy từ config thấp hơn thắng, reopen không tính là spawn mới, giá trị không hợp lệ (`0`, chữ) cho cap dự án ngăn spawn với thông báo nêu tên key; `limits.max_workers_per_orchestrator 0` và `roles.lead.max_peers 0` vẫn hợp lệ (đóng băng spawn).
+   - Commit một `WORKSPACE_PROTOCOL.md` với `worker_cap = 1` lên nhánh mặc định của repo thử khi dự án **chưa** có row: spawn bị từ chối và thông báo nêu đúng dòng `quaqua config set projects.<slug>.max_workers <n>`; sau khi đặt row, file chỉ còn một cảnh báo và không hạ cap.
+   - Row cũ (`projects.<slug>.max_workers_per_orchestrator`, hoặc `[projects.<slug>]` dạng table) vẫn được đọc, kèm cảnh báo nêu key mới.
+   - `quaqua config diff` liệt kê `limits.max_workers_per_project` và `limits.max_workers_ceiling` khi DB chưa có row (chúng nằm trong `templates/workspace/team.toml`).
 
 ---
 

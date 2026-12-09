@@ -19,7 +19,6 @@ let repo: string;
 const env = () => ({ runsDir, lookupCaller: () => "cos" as const });
 const hook = (tool: string, input: object, cwd = repo) => JSON.stringify({ tool_name: tool, tool_input: input, cwd });
 const bash = (command: string) => hook("Bash", { command });
-const document = (body: string) => "# Project\n\n```toml\n" + body + "\n```\n";
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "qq-t3-"));
@@ -100,48 +99,25 @@ describe("authority topology", () => {
   });
 });
 
-describe("project protocol", () => {
-  it("reads only the default branch, not a dirty checkout or topic commit", () => {
-    initRepo();
-    expect(protocol.read(repo).workerCap).toBe(4);
-    const path = join(repo, protocol.FILE);
-    const commit = (body: string) => {
-      writeFileSync(path, body);
-      git(repo, "add", protocol.FILE);
-      git(repo, "commit", "-q", "-m", "protocol");
-    };
-    commit(document('worker_cap = 2\nnotes = "ship small"'));
-    git(repo, "switch", "-qc", "topic");
-    commit(document("worker_cap = 7"));
-    writeFileSync(path, document("worker_cap = 6"));
-    expect(protocol.read(repo)).toMatchObject({ workerCap: 2, notes: "ship small" });
-    writeFileSync(path, document("worker_cap = 7"));
-    git(repo, "switch", "-q", "main");
-    commit("# no block");
-    expect(protocol.read(repo).workerCap).toBe(4);
-    commit(document("worker_cap = 2\nrequire_review = false"));
-    expect(() => protocol.read(repo)).toThrow("cannot change an engine rule");
-  });
-  it.each(["worker_cap = 0", "worker_cap = 1.0", 'worker_cap = "2"', "notes = 2"])("rejects invalid protocol %s", (body) => {
-    expect(() => protocol.parse(document(body))).toThrow(protocol.FILE);
-  });
+describe("worker cap", () => {
+  const cap = { cap: 4, key: "limits.max_workers_per_project" };
   it("counts active peers across spawners and excludes ended and other-project peers", () => {
     const fill = db.prepare("INSERT INTO agent (name, role, project_id, spawner_id, started_ms, ended_ms) VALUES (?, 'peer', 1, ?, 1, ?)");
     fill.run("ended", 2, 2);
     fill.run("second", 3, null);
     fill.run("third", 2, null);
-    expect(protocol.checkWorkerCap(db, "lead-a", 1, protocol.parse("no block")).kind).toBe("allowed");
+    expect(protocol.checkWorkerCap(db, "lead-a", 1, cap).kind).toBe("allowed");
     fill.run("fourth", 3, null);
-    expect(protocol.checkWorkerCap(db, "cos", 1, protocol.parse("no block"))).toMatchObject({
-      kind: "refused", refusal: { edge: "spawn", target: "peer", reason: "worker cap 4 reached (4 active)" },
+    expect(protocol.checkWorkerCap(db, "cos", 1, { cap: 3, key: "projects.alpha.max_workers" })).toMatchObject({
+      kind: "refused",
+      refusal: { edge: "spawn", target: "peer", reason: "worker cap 3 reached (4 active, projects.alpha.max_workers)" },
     });
     expect(refusals(db)).toHaveLength(1);
-    expect(protocol.parse(document("worker_cap = 99")).workerCap).toBe(8);
+    expect(protocol.checkWorkerCap(db, "lead-a", 1, cap)).toMatchObject({ kind: "refused", refusal: { reason: "worker cap 4 reached (4 active, limits.max_workers_per_project)" } });
   });
-  it("keeps protocol notes and source out of non-Lead prompts", () => {
-    const p = protocol.parse(document('worker_cap = 3\nnotes = "private tactics"'));
-    expect(protocol.leadPromptSection("lead", p)).toContain("private tactics");
-    for (const role of ["peer", "supervisor", "cos"] as const) expect(protocol.leadPromptSection(role, p)).toBeUndefined();
+  it("takes the cap as given and refuses a cap no config can produce", () => {
+    expect(protocol.checkWorkerCap(db, "cos", 1, { cap: 0, key: "limits.max_workers_per_project" })).toMatchObject({ kind: "refused" });
+    expect(() => protocol.checkWorkerCap(db, "cos", 1, { cap: -1, key: "limits.max_workers_per_project" })).toThrow("worker cap must be an integer");
   });
 });
 

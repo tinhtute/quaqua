@@ -7,6 +7,7 @@ import {
   ACTIVE_PROFILE, COS_KEYS, ConfigError, invalid, NATIVE_HARNESSES, parse, parseSpec,
   unknownHarness, validate, type Edge, type HarnessSpec, type Parsed, type Profiles, type RawKind,
 } from "./parse.js";
+import { engineDefault } from "./defaults.js";
 
 export enum Seeded {
   Fresh = "Fresh",
@@ -196,6 +197,12 @@ export function setting(db: DatabaseSync, key: string): JsonValue | undefined {
   } catch (err) {
     return invalid(err instanceof Error ? err.message : String(err));
   }
+}
+
+/** The stored value, or the engine default when the database has no row for it. */
+export function settingOrDefault(db: DatabaseSync, key: string): JsonValue | undefined {
+  const value = setting(db, key);
+  return value === undefined ? engineDefault(key) : value;
 }
 
 function stringSetting(db: DatabaseSync, key: string): string | null {

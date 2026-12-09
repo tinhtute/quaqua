@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { stubEnv, unstubAllEnvs } from "./helpers.js";
 import { Registry } from "../src/cli/index.js";
 import * as config from "../src/governance/config/index.js";
+import { parse } from "../src/governance/config/parse.js";
 import type { DaemonCtx, DaemonHost, VerbHandler } from "../src/core/contracts/index.js";
 import { openDb } from "../src/core/db/index.js";
 import { FakeHerdr } from "../src/orchestration/herdr/index.js";
@@ -90,7 +91,7 @@ describe("config", () => {
     expect(config.topology(db).some(e => e.from === "lead" && e.edge === "report")).toBe(false);
     expect(config.setting(db, "roles.lead.reports_to")).toBe("owner");
     expect(() => config.setConfig(db, "roles.lead.reports_to", "nobody")).toThrow("unknown role");
-    expect(() => config.setConfig(db, "roles.lead.max_peers", "abc")).toThrow("expected integer");
+    expect(() => config.setConfig(db, "roles.lead.max_peers", "abc")).toThrow("expected an integer >= 0");
     expect(() => config.setConfig(db, "roles.lead.can_prompt", '["wizard"]')).toThrow("unknown role");
     expect(() => config.setConfig(db, "roles.lead.can_prompt", "[3]")).toThrow("expected string entries");
     config.setConfig(db, "roles.lead.max_peers", "6");
@@ -271,8 +272,77 @@ describe("config", () => {
     expect(() => config.cosLaunch(db)).toThrow("roles.cos.harness");
   });
 
-  it("reads optional launchd and timing settings and uses defaults when absent", () => {
-    expect(config.launchdConfig(db)).toEqual({ label: null, dir: null });
+  it("reads every worker cap from the config database, the shipped template supplying the defaults", () => {
+    config.seed(db, fixture);
+    expect(config.workerCap(db, "alpha")).toEqual({
+      cap: 4, key: "limits.max_workers_per_project", source: "inherited", requested: 4,
+      ceiling: { value: 8, key: "limits.max_workers_ceiling" },
+    });
+    expect(config.workerCap(db, "zimage")).toMatchObject({
+      cap: 3, requested: 3, source: "project", key: "projects.zimage.max_workers",
+    });
+    config.setConfig(db, "projects.alpha.max_workers", "2");
+    expect(config.workerCap(db, "alpha")).toMatchObject({ cap: 2, key: "projects.alpha.max_workers", source: "project" });
+    config.setConfig(db, "limits.max_workers_ceiling", "2");
+    config.setConfig(db, "projects.alpha.max_workers", "5");
+    expect(config.workerCap(db, "alpha")).toMatchObject({ cap: 2, requested: 5, key: "projects.alpha.max_workers" });
+    expect(config.workerCap(db, "zimage")).toMatchObject({ cap: 2, requested: 3 });
+    expect(() => config.setConfig(db, "projects.alpha.max_workers", "0")).toThrow("expected an integer >= 1");
+    expect(() => config.setConfig(db, "limits.max_workers_ceiling", "many")).toThrow("expected an integer >= 1");
+    expect(config.getConfig(db, "projects.alpha.max_workers")).toBe(5);
+    expect(config.getConfig(db, "limits.max_workers_per_project")).toBe(4);
+    expect(config.exportToml(db)).toContain("max_workers = 5");
+  });
+  it("reads a cap stored in the retired shape, and the current row wins over it", () => {
+    config.seed(db, fixture);
+    const put = (key: string, value: unknown) => db.prepare(
+      "INSERT INTO setting(key,value_json) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json")
+      .run(key, JSON.stringify(value));
+    put("projects.table", { max_workers_per_orchestrator: 3 });
+    expect(config.workerCap(db, "table")).toMatchObject({
+      cap: 3, requested: 3, source: "legacy", key: "projects.table.max_workers_per_orchestrator",
+    });
+    put("projects.tablerow", { max_workers: 2 });
+    expect(config.workerCap(db, "tablerow")).toMatchObject({ cap: 2, source: "legacy", key: "projects.tablerow.max_workers" });
+    config.setConfig(db, "projects.leaf.max_workers_per_orchestrator", "5");
+    expect(config.workerCap(db, "leaf")).toMatchObject({
+      cap: 5, source: "legacy", key: "projects.leaf.max_workers_per_orchestrator",
+    });
+    config.setConfig(db, "projects.table.max_workers", "6");
+    expect(config.workerCap(db, "table")).toMatchObject({ cap: 6, source: "project", key: "projects.table.max_workers" });
+  });
+  it("lets a stored 0 freeze one orchestrator, and reports a bad lead cap to a Lead only", () => {
+    config.seed(db, fixture);
+    config.setConfig(db, "limits.max_workers_per_orchestrator", "0");
+    expect(config.orchestratorCap(db, undefined)).toEqual({ max: 0, key: "limits.max_workers_per_orchestrator" });
+    expect(config.orchestratorCap(db, "cos")).toEqual({ max: 0, key: "limits.max_workers_per_orchestrator" });
+    expect(config.orchestratorCap(db, "lead")).toEqual({ max: 0, key: "limits.max_workers_per_orchestrator" });
+    db.prepare("INSERT INTO setting(key,value_json) VALUES ('roles.lead.max_peers','-1') " +
+      "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json").run();
+    expect(config.orchestratorCap(db, undefined)).toEqual({ max: 0, key: "limits.max_workers_per_orchestrator" });
+    expect(() => config.orchestratorCap(db, "lead")).toThrow("roles.lead.max_peers");
+    config.setConfig(db, "roles.lead.max_peers", "0");
+    config.setConfig(db, "limits.max_workers_per_orchestrator", "8");
+    expect(config.orchestratorCap(db, "lead")).toEqual({ max: 0, key: "roles.lead.max_peers" });
+  });
+  it("takes every defaulted cap from the shipped template, and the template carries each one", () => {
+    const shipped = parse(readFileSync(new URL("../templates/workspace/team.toml", import.meta.url), "utf8")).settings;
+    for (const key of config.DEFAULTED_KEYS) {
+      expect(shipped.get(key), key).toBeDefined();
+      expect(config.engineDefault(key), key).toBe(shipped.get(key));
+    }
+    expect(shipped.get("limits.max_workers_per_project")).toBe(4);
+    expect(shipped.get("limits.max_workers_ceiling")).toBe(8);
+  });
+  it("names every cap key it defaults in the no-argument `config diff`", () => {
+    config.seed(db, "[timers]\nstall = \"10m\"\n");
+    const out = config.diff(db);
+    expect(out).toContain("+ limits.max_workers_per_project = 4");
+    expect(out).toContain("+ limits.max_workers_ceiling = 8");
+    expect(config.getConfig(db, "limits.max_workers_ceiling")).toBe(8);
+    expect(() => config.getConfig(db, "projects.absent.max_workers")).toThrow("no such key");
+  });
+  it("reads optional launchd and timing settings and uses defaults when absent", () => {    expect(config.launchdConfig(db)).toEqual({ label: null, dir: null });
     expect(config.daemonStartSec(db)).toBe(90);
     stubEnv("QQ_STALL_SEC", undefined);
     expect(config.stallSec(db)).toBe(600);

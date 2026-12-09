@@ -3,7 +3,11 @@ schema_version = 2
 
 [limits]
 depth = 2
+# Worker caps. Every one is read from this config database, never from a repo file.
 max_workers_per_orchestrator = 8
+# A project with no `projects.<slug>.max_workers` row inherits this; the ceiling clamps both.
+max_workers_per_project = 4
+max_workers_ceiling = 8
 weights = { default = 1, pipeline = 2 }
 pi_confirm_guard_allow = "all"
 

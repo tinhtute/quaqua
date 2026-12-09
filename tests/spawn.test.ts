@@ -4,7 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "../src/core/db/sqlite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { refusals, refuse } from "../src/governance/authority/policy.js";
-import { seed } from "../src/governance/config/index.js";
+import { execConfig as configExec, seed } from "../src/governance/config/index.js";
 import { openDb } from "../src/core/db/index.js";
 import { DB_FILE } from "../src/core/db/path.js";
 import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
@@ -136,6 +136,42 @@ describe("worker spawn", () => {
     await expect(runWorker(leadCtx, ["sude-over", "sude", repo])).rejects.toThrow("roles.lead.max_peers");
     setting("limits.max_workers_per_orchestrator", 0);
     await expect(runWorker(leadCtx, ["sude-over", "sude", repo])).rejects.toThrow("limits.max_workers_per_orchestrator");
+  });
+  it("takes the project worker cap from `quaqua config set`, so the N+1th spawn refuses", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await worker("sude-one");
+    expect(configExec(db, ["set", "projects.example.max_workers", "2"])).toBe("set projects.example.max_workers");
+    await worker("sude-two");
+    await expect(worker("sude-three")).rejects.toThrow("worker cap 2 reached (2 active, projects.example.max_workers)");
+    configExec(db, ["set", "projects.example.max_workers", "3"]);
+    await worker("sude-three");
+    await expect(worker("sude-four")).rejects.toThrow("worker cap 3 reached (3 active, projects.example.max_workers)");
+  });
+  it("refuses a repo whose WORKSPACE_PROTOCOL.md sets a cap and the project has no row, then only warns", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    fs.writeFileSync(path.join(repo, "WORKSPACE_PROTOCOL.md"), "```toml\nworker_cap = 6\n```\n");
+    await expect(worker("sude-one")).rejects.toThrow("quaqua config set projects.example.max_workers <n>");
+    expect(agent("sude-one")).toBeUndefined();
+    expect(refusals(db).map((r) => r.reason).join("\n")).toContain("WORKSPACE_PROTOCOL.md still sets a worker cap");
+    configExec(db, ["set", "projects.example.max_workers", "6"]);
+    await worker("sude-one");
+    await worker("sude-two");
+    const lines = log.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("WORKSPACE_PROTOCOL.md"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("no longer read");
+    expect(lines[0]).toContain("cap is 6 from projects.example.max_workers");
+  });
+  it("freezes spawns on a stored 0 orchestrator cap instead of failing as a config error", async () => {
+    setting("limits.max_workers_per_orchestrator", 0);
+    await expect(worker("sude-zero")).rejects.toThrow("worker cap exceeded: cos holds 0 worker slots");
+  });
+  it("keeps a bad roles.lead.max_peers away from a CoS spawn and stops the Lead on it", async () => {
+    const id = project();
+    db.prepare("INSERT INTO agent(name,role,kind,project_id,started_ms) VALUES ('example-lead','lead','ni',?,1)").run(id);
+    setting("roles.lead.max_peers", -1);
+    await worker("sude-cos");
+    await expect(runWorker({ ...ctx, caller: "example-lead" }, ["sude-child", "sude", repo]))
+      .rejects.toThrow("roles.lead.max_peers: expected an integer");
   });
   it("warns on one topology signal, blocks on two, and records a valid solo override", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});

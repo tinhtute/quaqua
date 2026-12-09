@@ -67,6 +67,8 @@ export function exportTable(db: DatabaseSync): TomlTable {
       const t = sub(sub(doc, "roles"), role);
       if (Object.hasOwn(t, field)) bad(key + " is set twice (edge and setting)");
       t[field] = value;
+    } else if (sec === "projects" && role !== undefined && field !== undefined && !more.length) {
+      sub(sub(doc, "projects"), role)[field] = value;
     } else if (sec !== undefined && SETTING_SECTIONS.includes(sec) && role !== undefined) {
       sub(doc, sec)[key.slice(sec.length + 1)] = value;
     } else bad("setting '" + key + "' has no team.toml form");
