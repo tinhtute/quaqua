@@ -2,9 +2,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { checkSpawn, resolve, type Actor, type Role } from "../../governance/authority/policy.js";
-import { checkWorkerCap, read as readProtocol } from "../../governance/authority/protocol.js";
+import { checkWorkerCap } from "../../governance/authority/protocol.js";
 import { callerClaim, CliError, type CliEnv, type CommandRun } from "../../cli/index.js";
-import { kind as configKind, purposeKind, resolveSpawn, setting } from "../../governance/config/index.js";
+import { kind as configKind, orchestratorCap, purposeKind, resolveSpawn, setting, workerCap } from "../../governance/config/index.js";
 import { DB_FILE, openDb } from "../../core/db/index.js";
 import { CliHerdr, promptLanded, type HerdrClient, type Reply } from "../herdr/index.js";
 import { HerdrPeers, ownUid } from "../../governance/identity/peer.js";
@@ -168,11 +168,7 @@ function projectFor(db: DatabaseSync, repo: string, leadProject: number | undefi
   return fail(`no free project slug for '${base}'`);
 }
 function checkCap(db: DatabaseSync, caller: Actor | undefined, owner: string, kind: string): void {
-  const globalKey = "limits.max_workers_per_orchestrator";
-  const leadKey = "roles.lead.max_peers";
-  const global = uint(safeSetting(db, globalKey)) ?? 8;
-  const peers = uint(safeSetting(db, leadKey)) ?? 4;
-  const [max, key] = caller?.role === "lead" && peers <= global ? [peers, leadKey] : [global, globalKey];
+  const { max, key } = wrap(() => orchestratorCap(db, caller?.role), "config: ");
   const weights = safeSetting(db, "limits.weights");
   const weight = (k: string) => weights && typeof weights === "object" && !Array.isArray(weights)
     ? uint(weights[k]) ?? uint(weights.default) ?? 1 : 1;
@@ -180,6 +176,18 @@ function checkCap(db: DatabaseSync, caller: Actor | undefined, owner: string, ki
     .all(caller?.id ?? null), "database: ").reduce((sum, row) => sum + weight(typeof row.kind === "string" ? row.kind : ""), 0);
   const need = weight(kind);
   if (used + need > max) fail(`worker cap exceeded: ${owner} holds ${used} worker slots, this spawn needs ${need} (limit ${max}, ${key})`);
+}
+/** Repos that still carry the retired WORKSPACE_PROTOCOL.md: say so once, and never read it. */
+const staleProtocolWarned = new Set<string>();
+export const STALE_PROTOCOL_FILE = "WORKSPACE_PROTOCOL.md";
+function warnStaleProtocol(repo: string, slug: string): void {
+  if (staleProtocolWarned.has(repo)) return;
+  try {
+    if (!fs.existsSync(path.join(repo, STALE_PROTOCOL_FILE))) return;
+  } catch { return; }
+  staleProtocolWarned.add(repo);
+  console.error(`warning: ${path.join(repo, STALE_PROTOCOL_FILE)} is no longer read: set this project's cap with `
+    + `\`quaqua config set projects.${slug}.max_workers_per_orchestrator <n>\` (or delete the file)`);
 }
 function dayNumber(file: string): number | undefined {
   const match = /^(\d+)-(\d+)-(\d+)\.md$/.exec(file);
@@ -278,8 +286,13 @@ export async function runWorker(ctx: Ctx, args: readonly string[]): Promise<Work
   const owner = caller?.name ?? "cos";
   if (openAgent(ctx.db, name) === undefined) {
     checkCap(ctx.db, caller, owner, kind);
-    const cap = wrap(() => checkWorkerCap(ctx.db, owner, id, readProtocol(repo)));
-    if (cap.kind === "refused") fail(`refused: ${cap.refusal.reason}`);
+    warnStaleProtocol(repo, slug);
+    const cap = wrap(() => workerCap(ctx.db, slug), "config: ");
+    if (cap.cap !== cap.requested) {
+      console.error(`warning: ${cap.key} is ${cap.requested}, above ${cap.ceiling.key} ${cap.ceiling.value}; ${name} is held to ${cap.cap}`);
+    }
+    const decision = wrap(() => checkWorkerCap(ctx.db, owner, id, cap));
+    if (decision.kind === "refused") fail(`refused: ${decision.refusal.reason}`);
     if (!caller) leadGate(ctx, id, slug, solo);
   }
   return spawnPlaced(ctx, { name, kind, repo, branch: `quaqua/${name}`, base: base ?? "HEAD",

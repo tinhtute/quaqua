@@ -4,6 +4,8 @@ schema_version = 2
 [limits]
 depth = 2
 max_workers_per_orchestrator = 8
+max_workers_per_project = 4
+max_workers_ceiling = 8
 weights = { default = 1, pipeline = 2, "dual-lens" = 2 }
 
 [timers]

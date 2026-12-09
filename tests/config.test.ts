@@ -271,8 +271,34 @@ describe("config", () => {
     expect(() => config.cosLaunch(db)).toThrow("roles.cos.harness");
   });
 
-  it("reads optional launchd and timing settings and uses defaults when absent", () => {
-    expect(config.launchdConfig(db)).toEqual({ label: null, dir: null });
+  it("reads every worker cap from the config database, with the engine's defaults behind it", () => {
+    config.seed(db, fixture);
+    expect(config.workerCap(db, "alpha")).toEqual({
+      cap: 4, key: "limits.max_workers_per_project", requested: 4,
+      ceiling: { value: 8, key: "limits.max_workers_ceiling" },
+    });
+    expect(config.workerCap(db, "zimage")).toMatchObject({ cap: 3, requested: 3, key: "projects.zimage.max_workers_per_orchestrator" });
+    config.setConfig(db, "projects.alpha.max_workers_per_orchestrator", "2");
+    expect(config.workerCap(db, "alpha")).toMatchObject({ cap: 2, key: "projects.alpha.max_workers_per_orchestrator" });
+    config.setConfig(db, "limits.max_workers_ceiling", "2");
+    config.setConfig(db, "projects.alpha.max_workers_per_orchestrator", "5");
+    expect(config.workerCap(db, "alpha")).toMatchObject({ cap: 2, requested: 5, key: "projects.alpha.max_workers_per_orchestrator" });
+    expect(config.workerCap(db, "zimage")).toMatchObject({ cap: 2, requested: 3 });
+    expect(() => config.setConfig(db, "projects.alpha.max_workers_per_orchestrator", "0")).toThrow("expected an integer >= 1");
+    expect(() => config.setConfig(db, "limits.max_workers_ceiling", "many")).toThrow("expected an integer >= 1");
+    expect(config.getConfig(db, "projects.alpha.max_workers_per_orchestrator")).toBe(5);
+    expect(config.getConfig(db, "limits.max_workers_per_project")).toBe(4);
+    expect(config.exportToml(db)).toContain("max_workers_per_orchestrator = 5");
+  });
+  it("names every cap key it defaults in the no-argument `config diff`", () => {
+    config.seed(db, config.ENGINE_DEFAULT);
+    const out = config.diff(db);
+    expect(out).toContain("+ limits.max_workers_per_project = 4");
+    expect(out).toContain("+ limits.max_workers_ceiling = 8");
+    expect(config.getConfig(db, "limits.max_workers_ceiling")).toBe(8);
+    expect(() => config.getConfig(db, "projects.absent.max_workers_per_orchestrator")).toThrow("no such key");
+  });
+  it("reads optional launchd and timing settings and uses defaults when absent", () => {    expect(config.launchdConfig(db)).toEqual({ label: null, dir: null });
     expect(config.daemonStartSec(db)).toBe(90);
     stubEnv("QQ_STALL_SEC", undefined);
     expect(config.stallSec(db)).toBe(600);

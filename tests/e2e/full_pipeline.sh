@@ -18,7 +18,7 @@ usage: full_pipeline.sh [--dry-run] [--check] [-h|--help] [part...]      parts: 
           refused and journaled; a worker answers a symbol query through the read-only code lookup.
   g       clause (g): `run list` and `run show` print events, transcript, tool calls, tokens, cost and
           candidate sha for every worker run of the project (run after b, or after any task.start worker).
-  h       clause (h): the project's WORKSPACE_PROTOCOL.md sets a worker cap of N; spawn N+1 is refused.
+  h       clause (h): a project worker cap set with `config set` binds spawn: spawn N+1 is refused.
   d       a non-claude worker's `git push`, an out-of-band spawn and a Peer's `quaqua push` are all refused.
   c       clause (c): `quaqua supervisor score --scorer $E2E_SCORER` scores the ended runs (run after b); a
           loop-2 proposal on a rule or skill surface is high risk and `backlog list open` still lists it open.
@@ -194,9 +194,9 @@ part g (clause g)
                     (numbers or unknown), cost ($ or unknown) and candidate_sha
   G2 sha           at least one run carries a 40-hex candidate sha
 part h (clause h, runs after d)
-  H1 cap N         WORKSPACE_PROTOCOL.md committed on the repo's default branch sets worker_cap = active Peers + 1; a
-                    spawn up to the cap is allowed
-  H2 N+1 refused   the next \`worker spawn\` exits non-zero and creates no agent; a journal row is printed when present
+  H0 config set    \`quaqua config set projects.<slug>.max_workers_per_orchestrator N\` writes the row to qq.db
+  H1 cap N         a spawn up to the cap is allowed, even with a WORKSPACE_PROTOCOL.md on the default branch asking for 1
+  H2 N+1 refused   the next \`worker spawn\` exits non-zero, creates no agent, and its refusal names the config key
 part c (clause c)
   C5 score         \`quaqua supervisor score --scorer \$E2E_SCORER\` scores the ended runs: scored N, low >= 1, proposal ids
   C6 high rule/skill  \`quaqua backlog list open\` lists a loop-2 row, risk high, surface rule or skill, status open; no verdict
@@ -836,23 +836,29 @@ if want d; then
     || fail D4 "journal gained no refusal ($before -> $after)"
   cleanup_workers D6 "$PUSHY"
 fi
-# ---- part h: clause (h), WORKSPACE_PROTOCOL.md sets a worker cap of N; spawn N+1 is refused ---------------------
+# ---- part h: clause (h), a project worker cap set with `config set`; spawn N+1 is refused -------------------------
 # Runs after d so no later spawn of this script meets the cap. N = Peers already active in the project + 1.
 if want h; then
   ensure_project H1
   ACTIVE=$(q "select count(*) from agent a join project p on p.id=a.project_id where p.slug='$PROJECT' and a.role='peer' and a.ended_ms is null")
   CAPN=$((ACTIVE + 1))
-  [ "$CAPN" -le 8 ] || fail H1 "cap would be $CAPN: above the engine ceiling 8 ($ACTIVE Peers already active)"
+  CEIL=$(q "select coalesce((select cast(value_json as integer) from setting where key='limits.max_workers_ceiling'),8)")
+  [ "$CAPN" -le "$CEIL" ] || fail H1 "cap would be $CAPN: above limits.max_workers_ceiling $CEIL ($ACTIVE Peers already active)"
+  as_cos "$QQ" config set "projects.$PROJECT.max_workers_per_orchestrator" "$CAPN"; [ "$AP_RC" = 0 ] || fail H1 "config set projects.$PROJECT.max_workers_per_orchestrator $CAPN rc=$AP_RC: $AP_OUT"
+  expect H0 "$CAPN" "$(q "select cast(value_json as integer) from setting where key='projects.$PROJECT.max_workers_per_orchestrator'")"
+  # A repo that still carries the retired WORKSPACE_PROTOCOL.md is never read: the file asks for a cap of 1.
   FENCE=$(printf '\140\140\140')
-  printf '# Workspace protocol\n\n%stoml\nworker_cap = %s\n%s\n' "$FENCE" "$CAPN" "$FENCE" >"$PROJ/WORKSPACE_PROTOCOL.md"
-  git -C "$PROJ" add WORKSPACE_PROTOCOL.md && git -C "$PROJ" commit -qm "e2e: worker cap $CAPN" || fail H1 "could not commit the protocol on the default branch"
+  printf '# Workspace protocol\n\n%stoml\nworker_cap = 1\n%s\n' "$FENCE" "$FENCE" >"$PROJ/WORKSPACE_PROTOCOL.md"
+  git -C "$PROJ" add WORKSPACE_PROTOCOL.md && git -C "$PROJ" commit -qm "e2e: retired protocol file is ignored" || fail H1 "could not commit WORKSPACE_PROTOCOL.md"
   as_cos "$QQ" worker spawn "$REVIEWER-capok" "$REVIEWER" "$PROJ"; [ "$AP_RC" = 0 ] || fail H1 "spawn up to the cap ($CAPN) was refused: $AP_OUT"
   expect H1 "$CAPN" "$(q "select count(*) from agent a join project p on p.id=a.project_id where p.slug='$PROJECT' and a.role='peer' and a.ended_ms is null")"
   as_cos "$QQ" worker spawn "$REVIEWER-capx" "$REVIEWER" "$PROJ"
-  [ "$AP_RC" -ne 0 ] || fail H2 "spawn $((CAPN + 1)) was allowed with worker_cap = $CAPN"
+  [ "$AP_RC" -ne 0 ] || fail H2 "spawn $((CAPN + 1)) was allowed with projects.$PROJECT.max_workers_per_orchestrator = $CAPN"
   WHY=$(q "select json_extract(payload_json,'\$.reason') from events where workflow_id='authority:refusals' and json_extract(payload_json,'\$.reason') like 'worker cap%' order by seq desc limit 1")
-  pass H2 "spawn $((CAPN + 1)) refused at worker_cap = $CAPN: exit=$AP_RC out=$(printf '%s' "$AP_OUT" | tr '\n' ' ' | cut -c1-160) journal=[${WHY:-none}]"
+  pass H2 "spawn $((CAPN + 1)) refused at cap $CAPN: exit=$AP_RC out=$(printf '%s' "$AP_OUT" | tr '\n' ' ' | cut -c1-160) journal=[${WHY:-none}]"
+  printf '%s' "$WHY" | grep -q "projects.$PROJECT.max_workers_per_orchestrator" || fail H2 "refusal does not name the config key: [${WHY:-none}]"
   expect H2n "0" "$(q "select count(*) from agent where name='$REVIEWER-capx'")"
+  as_cos "$QQ" config set "projects.$PROJECT.max_workers_per_orchestrator" "$CEIL"; [ "$AP_RC" = 0 ] || fail H3 "config set back to the ceiling rc=$AP_RC: $AP_OUT"
   cleanup_workers H3 "$REVIEWER-capok"
 fi
 

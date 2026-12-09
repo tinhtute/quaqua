@@ -56,7 +56,7 @@ Chạy bằng workspace Git thử nghiệm riêng (`git init`):
 
 ---
 
-## 2. Kiểm thử `authority`, PreToolUse gate, `grant.*`, `push`, và `WORKSPACE_PROTOCOL.md` (T3)
+## 2. Kiểm thử `authority`, PreToolUse gate, `grant.*`, `push`, và giới hạn worker theo config (T3)
 
 Chạy trong workspace thử nghiệm đã có daemon và một Git remote cục bộ dùng một lần:
 
@@ -81,9 +81,11 @@ Chạy trong workspace thử nghiệm đã có daemon và một Git remote cục
    - Xác nhận cùng yêu cầu từ Peer hoặc harness generic bị từ chối, nhánh mặc định bị từ chối, và remote chưa có HEAD bị từ chối.
    - Đối chiếu nhật ký `authority:refusals`.
 
-5. **Protocol giới hạn worker (`WORKSPACE_PROTOCOL.md`)**
-   - Commit `WORKSPACE_PROTOCOL.md` lên nhánh mặc định của repo thử với `worker_cap = 2` trong khối TOML; thử spawn Peer thứ ba (kể cả qua CoS hoặc spawner khác).
-   - Xác nhận giới hạn thấp hơn thắng, reopen không tính là spawn mới, protocol lỗi ngăn spawn, và phần Notes chỉ xuất hiện trong prompt Lead.
+5. **Giới hạn worker (config database)**
+   - `quaqua config set projects.<slug>.max_workers_per_orchestrator 2` (thay `<slug>` bằng dự án thử); thử spawn Peer thứ ba (kể cả qua CoS hoặc spawner khác).
+   - Xác nhận giới hạn lấy từ config thấp hơn thắng, reopen không tính là spawn mới, giá trị không hợp lệ (`0`, chữ) ngăn spawn với thông báo nêu tên key.
+   - Commit một `WORKSPACE_PROTOCOL.md` với `worker_cap = 1` lên nhánh mặc định của repo thử: engine không đọc file đó, chỉ in một cảnh báo nêu `quaqua config set projects.<slug>.max_workers_per_orchestrator <n>`.
+   - `quaqua config diff` liệt kê `limits.max_workers_per_project` và `limits.max_workers_ceiling` khi chưa đặt.
 
 ---
 

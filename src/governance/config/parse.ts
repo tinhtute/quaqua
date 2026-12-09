@@ -148,6 +148,34 @@ function json(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 
+/** Settings the engine reads as worker caps: an integer, never negative. */
+export const CAP_KEYS: readonly string[] = [
+  "limits.max_workers_per_project", "limits.max_workers_ceiling", "limits.max_workers_per_orchestrator",
+];
+
+export function isCapKey(key: string): boolean {
+  return CAP_KEYS.includes(key) || (key.startsWith("projects.") && key.endsWith(".max_workers_per_orchestrator"));
+}
+
+export function capProblem(key: string, value: unknown, min = 1): string | null {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) {
+    return key + ": expected an integer >= " + min + " (got " + JSON.stringify(value) + ")";
+  }
+  return null;
+}
+
+/**
+ * A project row may nest one table (`[projects.mina]`), so `projects.mina.max_workers_per_orchestrator`
+ * is the key a `quaqua config set` writes and a spawn reads; every other setting entry is a leaf.
+ */
+function flattenSetting(value: unknown, key: string, out: Map<string, JsonValue>): void {
+  if (!isTable(value)) {
+    out.set(key, json(value));
+    return;
+  }
+  for (const [k, v] of entries(value)) flattenSetting(v, key + "." + k, out);
+}
+
 export function parseDocument(text: string): Record<string, unknown> {
   try {
     return parseLosslessDates(text);
@@ -178,6 +206,7 @@ export function parse(text: string): Parsed {
     for (const [k, v] of entries(section(sec))) {
       const key = sec + "." + k;
       if (key === "strategy.default_reviewer") p.reviewers = strings(v, key);
+      else if (sec === "projects" && isTable(v)) flattenSetting(v, key, p.settings);
       else p.settings.set(key, json(v));
     }
   }
@@ -265,4 +294,9 @@ export function validate(p: Parsed): void {
   }
   for (const [n, k] of p.purposes) if (!p.kinds.has(k)) unknownKind("purposes." + n, k);
   for (const k of p.reviewers) if (!p.kinds.has(k)) unknownKind("strategy.default_reviewer", k);
+  for (const [key, value] of p.settings) {
+    if (!isCapKey(key)) continue;
+    const problem = capProblem(key, value);
+    if (problem !== null) invalid(problem);
+  }
 }

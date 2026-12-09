@@ -5,7 +5,8 @@ import { workspaceAsset } from "../init/assets.js";
 import type { JsonValue } from "../../core/rpc/index.js";
 import { DATETIME_FIELD, TomlDatetime } from "./datetime.js";
 import { ACTIVE_PROFILE, entries, invalid, isTable, parseDocument, SETTING_SECTIONS } from "./parse.js";
-import { baseRoster, onCostCap, purposes, reviewers, seed, setting, storedHarnesses, storedProfiles, topology } from "./store.js";
+import { baseRoster, onCostCap, purposes, putSetting, reviewers, seed, setting, storedHarnesses, storedProfiles, topology } from "./store.js";
+import { ENGINE_DEFAULTS } from "./defaults.js";
 
 export const ENGINE_DEFAULT = workspaceAsset("team.toml").toString("utf8");
 
@@ -67,6 +68,8 @@ export function exportTable(db: DatabaseSync): TomlTable {
       const t = sub(sub(doc, "roles"), role);
       if (Object.hasOwn(t, field)) bad(key + " is set twice (edge and setting)");
       t[field] = value;
+    } else if (sec === "projects" && role !== undefined && field !== undefined && !more.length) {
+      sub(sub(doc, "projects"), role)[field] = value;
     } else if (sec !== undefined && SETTING_SECTIONS.includes(sec) && role !== undefined) {
       sub(doc, sec)[key.slice(sec.length + 1)] = value;
     } else bad("setting '" + key + "' has no team.toml form");
@@ -146,6 +149,11 @@ export function diff(db: DatabaseSync, defaults = ENGINE_DEFAULT): string {
   try {
     migrate(scratch);
     seed(scratch, defaults);
+    // A key the shipped template does not carry yet is still an engine default, so the no-argument
+    // `quaqua config diff` names it. A file handed in by a caller is that caller's whole default set.
+    if (defaults === ENGINE_DEFAULT) {
+      for (const [key, value] of ENGINE_DEFAULTS) if (setting(scratch, key) === undefined) putSetting(scratch, key, value);
+    }
     want = flatten(exportTable(scratch));
   } finally {
     scratch.close();

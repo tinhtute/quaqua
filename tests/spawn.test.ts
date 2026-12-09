@@ -4,7 +4,7 @@ import path from "node:path";
 import type { DatabaseSync } from "../src/core/db/sqlite.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { refusals, refuse } from "../src/governance/authority/policy.js";
-import { seed } from "../src/governance/config/index.js";
+import { seed, setConfig as configSet } from "../src/governance/config/index.js";
 import { openDb } from "../src/core/db/index.js";
 import { DB_FILE } from "../src/core/db/path.js";
 import { FakeHerdr, Reply, Verb } from "../src/orchestration/herdr/index.js";
@@ -136,6 +136,25 @@ describe("worker spawn", () => {
     await expect(runWorker(leadCtx, ["sude-over", "sude", repo])).rejects.toThrow("roles.lead.max_peers");
     setting("limits.max_workers_per_orchestrator", 0);
     await expect(runWorker(leadCtx, ["sude-over", "sude", repo])).rejects.toThrow("limits.max_workers_per_orchestrator");
+  });
+  it("takes the project worker cap from the config database, so the N+1th spawn refuses", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await worker("sude-one");
+    configSet(db, "projects.example.max_workers_per_orchestrator", "2");
+    await worker("sude-two");
+    await expect(worker("sude-three")).rejects.toThrow("worker cap 2 reached (2 active, projects.example.max_workers_per_orchestrator)");
+    configSet(db, "projects.example.max_workers_per_orchestrator", "3");
+    await worker("sude-three");
+    await expect(worker("sude-four")).rejects.toThrow("worker cap 3 reached (3 active, projects.example.max_workers_per_orchestrator)");
+  });
+  it("never reads a repo's WORKSPACE_PROTOCOL.md, and names the config key once instead", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    fs.writeFileSync(path.join(repo, "WORKSPACE_PROTOCOL.md"), "```toml\nworker_cap = 1\n```\n");
+    await worker("sude-one");
+    await worker("sude-two");
+    const lines = log.mock.calls.map((call) => String(call[0])).filter((line) => line.includes("WORKSPACE_PROTOCOL.md"));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("quaqua config set projects.example.max_workers_per_orchestrator");
   });
   it("warns on one topology signal, blocks on two, and records a valid solo override", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
