@@ -148,16 +148,23 @@ function json(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 
-/** Settings the engine reads as worker caps: an integer, never negative. */
+/** Settings the engine reads as worker caps: an integer, never negative, at least `capMin`. */
 export const CAP_KEYS: readonly string[] = [
   "limits.max_workers_per_project", "limits.max_workers_ceiling", "limits.max_workers_per_orchestrator",
+  "roles.lead.max_peers",
 ];
 
 export function isCapKey(key: string): boolean {
-  return CAP_KEYS.includes(key) || (key.startsWith("projects.") && key.endsWith(".max_workers_per_orchestrator"));
+  return CAP_KEYS.includes(key) || (key.startsWith("projects.") &&
+    (key.endsWith(".max_workers") || key.endsWith(".max_workers_per_orchestrator")));
 }
 
-export function capProblem(key: string, value: unknown, min = 1): string | null {
+/** 0 is a legal answer for the two caps that hold one orchestrator's spawns (a freeze), not for a project. */
+export function capMin(key: string): number {
+  return key === "limits.max_workers_per_orchestrator" || key === "roles.lead.max_peers" ? 0 : 1;
+}
+
+export function capProblem(key: string, value: unknown, min = capMin(key)): string | null {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) {
     return key + ": expected an integer >= " + min + " (got " + JSON.stringify(value) + ")";
   }
@@ -165,8 +172,8 @@ export function capProblem(key: string, value: unknown, min = 1): string | null 
 }
 
 /**
- * A project row may nest one table (`[projects.mina]`), so `projects.mina.max_workers_per_orchestrator`
- * is the key a `quaqua config set` writes and a spawn reads; every other setting entry is a leaf.
+ * A project row may nest one table (`[projects.mina]`), so `projects.mina.max_workers` is the key a
+ * `quaqua config set` writes and a spawn reads; every other setting entry is a leaf.
  */
 function flattenSetting(value: unknown, key: string, out: Map<string, JsonValue>): void {
   if (!isTable(value)) {

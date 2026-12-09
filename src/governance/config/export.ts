@@ -5,8 +5,7 @@ import { workspaceAsset } from "../init/assets.js";
 import type { JsonValue } from "../../core/rpc/index.js";
 import { DATETIME_FIELD, TomlDatetime } from "./datetime.js";
 import { ACTIVE_PROFILE, entries, invalid, isTable, parseDocument, SETTING_SECTIONS } from "./parse.js";
-import { baseRoster, onCostCap, purposes, putSetting, reviewers, seed, setting, storedHarnesses, storedProfiles, topology } from "./store.js";
-import { ENGINE_DEFAULTS } from "./defaults.js";
+import { baseRoster, onCostCap, purposes, reviewers, seed, setting, storedHarnesses, storedProfiles, topology } from "./store.js";
 
 export const ENGINE_DEFAULT = workspaceAsset("team.toml").toString("utf8");
 
@@ -149,11 +148,6 @@ export function diff(db: DatabaseSync, defaults = ENGINE_DEFAULT): string {
   try {
     migrate(scratch);
     seed(scratch, defaults);
-    // A key the shipped template does not carry yet is still an engine default, so the no-argument
-    // `quaqua config diff` names it. A file handed in by a caller is that caller's whole default set.
-    if (defaults === ENGINE_DEFAULT) {
-      for (const [key, value] of ENGINE_DEFAULTS) if (setting(scratch, key) === undefined) putSetting(scratch, key, value);
-    }
     want = flatten(exportTable(scratch));
   } finally {
     scratch.close();

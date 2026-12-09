@@ -5,7 +5,7 @@ import { CliError, rpcCall, type CliEnv, type Install } from "../../cli/index.js
 import { AGENT_ONLY, type DaemonCtx } from "../../core/contracts/index.js";
 import { BAD_REQUEST, RpcError, type JsonValue, type RpcRequest } from "../../core/rpc/index.js";
 import { changedKeys, conflicts, diff, exportTable, exportToml, type Change } from "./export.js";
-import { ENGINE_DEFAULTS } from "./defaults.js";
+import { DEFAULTED_KEYS, engineDefault } from "./defaults.js";
 import { ACTIVE_PROFILE, badType, capProblem, ConfigError, COS_KEYS, invalid, isCapKey, isRole, isTable, KIND_FIELDS, parse, parseOverride, roleList, SETTING_SECTIONS, unknownKind, unknownRole, validate } from "./parse.js";
 import {
   baseKind, baseRoster, envProfile, onCostCap, purposeKind, purposes, putSetting, reviewers, rosterAs,
@@ -42,7 +42,10 @@ export function getConfig(db: DatabaseSync, key?: string): JsonValue {
   if (key === undefined) {
     const settings = db.prepare("SELECT key, value_json FROM setting ORDER BY key").all() as { key: string; value_json: string }[];
     const stored = new Map(settings.map(({ key, value_json }) => [key, JSON.parse(value_json) as JsonValue]));
-    for (const [k, v] of ENGINE_DEFAULTS) if (!stored.has(k)) stored.set(k, v);
+    for (const key of DEFAULTED_KEYS) {
+      const value = engineDefault(key);
+      if (value !== undefined && !stored.has(key)) stored.set(key, value);
+    }
     return {
       kinds: Object.fromEntries(baseRoster(db).map(k => [k.name, kindJson(db, k)])),
       purposes: Object.fromEntries(purposes(db)),

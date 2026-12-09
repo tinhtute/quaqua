@@ -2,10 +2,11 @@ import type { DatabaseSync } from "../../core/db/sqlite.js";
 import { allowed, AuthError, authQuery, refuse, type Decision } from "./policy.js";
 
 /**
- * The per-project cap is a config setting now (`projects.<slug>.max_workers_per_orchestrator`,
+ * The per-project cap is a config setting now (`projects.<slug>.max_workers`,
  * `limits.max_workers_per_project`, `limits.max_workers_ceiling`): this module only turns the number
  * into the authority decision a spawn records. It counts every live Peer of the project, whatever
- * spawned it, which is a wider scope than `limits.max_workers_per_orchestrator` (one orchestrator).
+ * spawned it — a per-project cap, wider in scope than `limits.max_workers_per_orchestrator` (one
+ * orchestrator, weighted by kind).
  */
 export interface CapRefusal { cap: number; key: string }
 

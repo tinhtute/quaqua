@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { checkSpawn, resolve, type Actor, type Role } from "../../governance/authority/policy.js";
 import { checkWorkerCap } from "../../governance/authority/protocol.js";
 import { callerClaim, CliError, type CliEnv, type CommandRun } from "../../cli/index.js";
-import { kind as configKind, orchestratorCap, purposeKind, resolveSpawn, setting, workerCap } from "../../governance/config/index.js";
+import { kind as configKind, orchestratorCap, PROJECT_CAP_KEY, purposeKind, resolveSpawn, setting, workerCap, type WorkerCap } from "../../governance/config/index.js";
 import { DB_FILE, openDb } from "../../core/db/index.js";
 import { CliHerdr, promptLanded, type HerdrClient, type Reply } from "../herdr/index.js";
 import { HerdrPeers, ownUid } from "../../governance/identity/peer.js";
@@ -177,17 +177,35 @@ function checkCap(db: DatabaseSync, caller: Actor | undefined, owner: string, ki
   const need = weight(kind);
   if (used + need > max) fail(`worker cap exceeded: ${owner} holds ${used} worker slots, this spawn needs ${need} (limit ${max}, ${key})`);
 }
-/** Repos that still carry the retired WORKSPACE_PROTOCOL.md: say so once, and never read it. */
+/** Repos that still carry the retired WORKSPACE_PROTOCOL.md: never read, and never a silent lowering. */
 const staleProtocolWarned = new Set<string>();
 export const STALE_PROTOCOL_FILE = "WORKSPACE_PROTOCOL.md";
-function warnStaleProtocol(repo: string, slug: string): void {
+function staleProtocolPath(repo: string): string {
+  return path.join(repo, STALE_PROTOCOL_FILE);
+}
+function hasStaleProtocol(repo: string): boolean {
+  try { return fs.existsSync(staleProtocolPath(repo)); } catch { return false; }
+}
+/**
+ * A project with no cap row of its own whose repo still carries WORKSPACE_PROTOCOL.md would fall from
+ * the file's worker_cap to `limits.max_workers_per_project`, so it refuses instead and names the row
+ * to set. With a row in place the file is only noise: warn once per process.
+ */
+function checkStaleProtocol(repo: string, slug: string, cap: WorkerCap): void {
+  if (!hasStaleProtocol(repo)) return;
+  const set = `quaqua config set ${PROJECT_CAP_KEY(slug)} <n>`;
+  if (cap.source === "inherited") {
+    fail(`refused: ${staleProtocolPath(repo)} still sets a worker cap and ${PROJECT_CAP_KEY(slug)} is not in the config database.\n`
+      + `the engine no longer reads that file: run \`${set}\` with its worker_cap, then delete the file`);
+  }
   if (staleProtocolWarned.has(repo)) return;
-  try {
-    if (!fs.existsSync(path.join(repo, STALE_PROTOCOL_FILE))) return;
-  } catch { return; }
   staleProtocolWarned.add(repo);
-  console.error(`warning: ${path.join(repo, STALE_PROTOCOL_FILE)} is no longer read: set this project's cap with `
-    + `\`quaqua config set projects.${slug}.max_workers_per_orchestrator <n>\` (or delete the file)`);
+  console.error(`warning: ${staleProtocolPath(repo)} is no longer read: this project's cap is ${cap.cap} from ${cap.key}; delete the file`);
+}
+/** A row in the shape this branch first shipped still counts; say how to move it to the current key. */
+function checkLegacyCap(slug: string, cap: WorkerCap): void {
+  if (cap.source !== "legacy") return;
+  console.error(`warning: ${cap.key} is the retired project-cap key; run \`quaqua config set ${PROJECT_CAP_KEY(slug)} ${cap.requested}\``);
 }
 function dayNumber(file: string): number | undefined {
   const match = /^(\d+)-(\d+)-(\d+)\.md$/.exec(file);
@@ -286,8 +304,9 @@ export async function runWorker(ctx: Ctx, args: readonly string[]): Promise<Work
   const owner = caller?.name ?? "cos";
   if (openAgent(ctx.db, name) === undefined) {
     checkCap(ctx.db, caller, owner, kind);
-    warnStaleProtocol(repo, slug);
     const cap = wrap(() => workerCap(ctx.db, slug), "config: ");
+    checkLegacyCap(slug, cap);
+    checkStaleProtocol(repo, slug, cap);
     if (cap.cap !== cap.requested) {
       console.error(`warning: ${cap.key} is ${cap.requested}, above ${cap.ceiling.key} ${cap.ceiling.value}; ${name} is held to ${cap.cap}`);
     }

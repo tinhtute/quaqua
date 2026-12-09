@@ -1,20 +1,27 @@
 import type { JsonValue } from "../../core/rpc/index.js";
+import { workspaceAsset } from "../init/assets.js";
+import { parse } from "./parse.js";
 
 /**
- * Engine defaults for settings a workspace's team.toml does not carry. A setting is read from the
- * config database first; this table is the fallback the engine supplies when the row is absent, so
- * `quaqua config get <key>` and `quaqua config diff` show the value a spawn actually uses.
- *
- * The two worker-cap numbers used to live in WORKSPACE_PROTOCOL.md (DEFAULT_CAP and CEILING); they
- * are here now, and a `quaqua config set` row overrides them.
+ * Settings the engine falls back on when the config database has no row for them. The numbers are
+ * not here: they come from the shipped `templates/workspace/team.toml`, so the template is the one
+ * place a cap default is written (a test holds this list and that file together). A workspace that
+ * was seeded before a key reached the template still resolves it until the row is imported.
  */
-export const ENGINE_DEFAULTS: ReadonlyMap<string, JsonValue> = new Map<string, JsonValue>([
-  ["limits.max_workers_per_project", 4],
-  ["limits.max_workers_ceiling", 8],
-  ["limits.max_workers_per_orchestrator", 8],
-  ["roles.lead.max_peers", 4],
-]);
+export const DEFAULTED_KEYS: readonly string[] = [
+  "limits.max_workers_per_project",
+  "limits.max_workers_ceiling",
+  "limits.max_workers_per_orchestrator",
+  "roles.lead.max_peers",
+];
+
+let shipped: Map<string, JsonValue> | undefined;
+
+function shippedSettings(): Map<string, JsonValue> {
+  shipped ??= parse(workspaceAsset("team.toml").toString("utf8")).settings;
+  return shipped;
+}
 
 export function engineDefault(key: string): JsonValue | undefined {
-  return ENGINE_DEFAULTS.get(key);
+  return DEFAULTED_KEYS.includes(key) ? shippedSettings().get(key) : undefined;
 }

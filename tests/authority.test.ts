@@ -108,9 +108,9 @@ describe("worker cap", () => {
     fill.run("third", 2, null);
     expect(protocol.checkWorkerCap(db, "lead-a", 1, cap).kind).toBe("allowed");
     fill.run("fourth", 3, null);
-    expect(protocol.checkWorkerCap(db, "cos", 1, { cap: 3, key: "projects.alpha.max_workers_per_orchestrator" })).toMatchObject({
+    expect(protocol.checkWorkerCap(db, "cos", 1, { cap: 3, key: "projects.alpha.max_workers" })).toMatchObject({
       kind: "refused",
-      refusal: { edge: "spawn", target: "peer", reason: "worker cap 3 reached (4 active, projects.alpha.max_workers_per_orchestrator)" },
+      refusal: { edge: "spawn", target: "peer", reason: "worker cap 3 reached (4 active, projects.alpha.max_workers)" },
     });
     expect(refusals(db)).toHaveLength(1);
     expect(protocol.checkWorkerCap(db, "lead-a", 1, cap)).toMatchObject({ kind: "refused", refusal: { reason: "worker cap 4 reached (4 active, limits.max_workers_per_project)" } });

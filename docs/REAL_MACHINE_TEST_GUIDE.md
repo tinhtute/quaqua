@@ -82,10 +82,11 @@ Chạy trong workspace thử nghiệm đã có daemon và một Git remote cục
    - Đối chiếu nhật ký `authority:refusals`.
 
 5. **Giới hạn worker (config database)**
-   - `quaqua config set projects.<slug>.max_workers_per_orchestrator 2` (thay `<slug>` bằng dự án thử); thử spawn Peer thứ ba (kể cả qua CoS hoặc spawner khác).
-   - Xác nhận giới hạn lấy từ config thấp hơn thắng, reopen không tính là spawn mới, giá trị không hợp lệ (`0`, chữ) ngăn spawn với thông báo nêu tên key.
-   - Commit một `WORKSPACE_PROTOCOL.md` với `worker_cap = 1` lên nhánh mặc định của repo thử: engine không đọc file đó, chỉ in một cảnh báo nêu `quaqua config set projects.<slug>.max_workers_per_orchestrator <n>`.
-   - `quaqua config diff` liệt kê `limits.max_workers_per_project` và `limits.max_workers_ceiling` khi chưa đặt.
+   - `quaqua config set projects.<slug>.max_workers 2` (thay `<slug>` bằng dự án thử); thử spawn Peer thứ ba (kể cả qua CoS hoặc spawner khác).
+   - Xác nhận giới hạn lấy từ config thấp hơn thắng, reopen không tính là spawn mới, giá trị không hợp lệ (`0`, chữ) cho cap dự án ngăn spawn với thông báo nêu tên key; `limits.max_workers_per_orchestrator 0` và `roles.lead.max_peers 0` vẫn hợp lệ (đóng băng spawn).
+   - Commit một `WORKSPACE_PROTOCOL.md` với `worker_cap = 1` lên nhánh mặc định của repo thử khi dự án **chưa** có row: spawn bị từ chối và thông báo nêu đúng dòng `quaqua config set projects.<slug>.max_workers <n>`; sau khi đặt row, file chỉ còn một cảnh báo và không hạ cap.
+   - Row cũ (`projects.<slug>.max_workers_per_orchestrator`, hoặc `[projects.<slug>]` dạng table) vẫn được đọc, kèm cảnh báo nêu key mới.
+   - `quaqua config diff` liệt kê `limits.max_workers_per_project` và `limits.max_workers_ceiling` khi DB chưa có row (chúng nằm trong `templates/workspace/team.toml`).
 
 ---
 

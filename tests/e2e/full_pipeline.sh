@@ -194,7 +194,7 @@ part g (clause g)
                     (numbers or unknown), cost ($ or unknown) and candidate_sha
   G2 sha           at least one run carries a 40-hex candidate sha
 part h (clause h, runs after d)
-  H0 config set    \`quaqua config set projects.<slug>.max_workers_per_orchestrator N\` writes the row to qq.db
+  H0 config set    \`quaqua config set projects.<slug>.max_workers N\` writes the row to qq.db
   H1 cap N         a spawn up to the cap is allowed, even with a WORKSPACE_PROTOCOL.md on the default branch asking for 1
   H2 N+1 refused   the next \`worker spawn\` exits non-zero, creates no agent, and its refusal names the config key
 part c (clause c)
@@ -844,8 +844,8 @@ if want h; then
   CAPN=$((ACTIVE + 1))
   CEIL=$(q "select coalesce((select cast(value_json as integer) from setting where key='limits.max_workers_ceiling'),8)")
   [ "$CAPN" -le "$CEIL" ] || fail H1 "cap would be $CAPN: above limits.max_workers_ceiling $CEIL ($ACTIVE Peers already active)"
-  as_cos "$QQ" config set "projects.$PROJECT.max_workers_per_orchestrator" "$CAPN"; [ "$AP_RC" = 0 ] || fail H1 "config set projects.$PROJECT.max_workers_per_orchestrator $CAPN rc=$AP_RC: $AP_OUT"
-  expect H0 "$CAPN" "$(q "select cast(value_json as integer) from setting where key='projects.$PROJECT.max_workers_per_orchestrator'")"
+  as_cos "$QQ" config set "projects.$PROJECT.max_workers" "$CAPN"; [ "$AP_RC" = 0 ] || fail H1 "config set projects.$PROJECT.max_workers $CAPN rc=$AP_RC: $AP_OUT"
+  expect H0 "$CAPN" "$(q "select cast(value_json as integer) from setting where key='projects.$PROJECT.max_workers'")"
   # A repo that still carries the retired WORKSPACE_PROTOCOL.md is never read: the file asks for a cap of 1.
   FENCE=$(printf '\140\140\140')
   printf '# Workspace protocol\n\n%stoml\nworker_cap = 1\n%s\n' "$FENCE" "$FENCE" >"$PROJ/WORKSPACE_PROTOCOL.md"
@@ -853,12 +853,12 @@ if want h; then
   as_cos "$QQ" worker spawn "$REVIEWER-capok" "$REVIEWER" "$PROJ"; [ "$AP_RC" = 0 ] || fail H1 "spawn up to the cap ($CAPN) was refused: $AP_OUT"
   expect H1 "$CAPN" "$(q "select count(*) from agent a join project p on p.id=a.project_id where p.slug='$PROJECT' and a.role='peer' and a.ended_ms is null")"
   as_cos "$QQ" worker spawn "$REVIEWER-capx" "$REVIEWER" "$PROJ"
-  [ "$AP_RC" -ne 0 ] || fail H2 "spawn $((CAPN + 1)) was allowed with projects.$PROJECT.max_workers_per_orchestrator = $CAPN"
+  [ "$AP_RC" -ne 0 ] || fail H2 "spawn $((CAPN + 1)) was allowed with projects.$PROJECT.max_workers = $CAPN"
   WHY=$(q "select json_extract(payload_json,'\$.reason') from events where workflow_id='authority:refusals' and json_extract(payload_json,'\$.reason') like 'worker cap%' order by seq desc limit 1")
   pass H2 "spawn $((CAPN + 1)) refused at cap $CAPN: exit=$AP_RC out=$(printf '%s' "$AP_OUT" | tr '\n' ' ' | cut -c1-160) journal=[${WHY:-none}]"
-  printf '%s' "$WHY" | grep -q "projects.$PROJECT.max_workers_per_orchestrator" || fail H2 "refusal does not name the config key: [${WHY:-none}]"
+  printf '%s' "$WHY" | grep -q "projects.$PROJECT.max_workers" || fail H2 "refusal does not name the config key: [${WHY:-none}]"
   expect H2n "0" "$(q "select count(*) from agent where name='$REVIEWER-capx'")"
-  as_cos "$QQ" config set "projects.$PROJECT.max_workers_per_orchestrator" "$CEIL"; [ "$AP_RC" = 0 ] || fail H3 "config set back to the ceiling rc=$AP_RC: $AP_OUT"
+  as_cos "$QQ" config set "projects.$PROJECT.max_workers" "$CEIL"; [ "$AP_RC" = 0 ] || fail H3 "config set back to the ceiling rc=$AP_RC: $AP_OUT"
   cleanup_workers H3 "$REVIEWER-capok"
 fi
 

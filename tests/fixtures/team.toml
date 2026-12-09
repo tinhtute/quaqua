@@ -121,4 +121,4 @@ workers_tab = "workers"
 deferred_statuses = ["working"]
 
 [projects.zimage]
-max_workers_per_orchestrator = 3
+max_workers = 3
