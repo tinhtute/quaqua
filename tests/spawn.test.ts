@@ -152,6 +152,7 @@ describe("worker spawn", () => {
     fs.writeFileSync(path.join(repo, "WORKSPACE_PROTOCOL.md"), "```toml\nworker_cap = 6\n```\n");
     await expect(worker("sude-one")).rejects.toThrow("quaqua config set projects.example.max_workers <n>");
     expect(agent("sude-one")).toBeUndefined();
+    expect(refusals(db).map((r) => r.reason).join("\n")).toContain("WORKSPACE_PROTOCOL.md still sets a worker cap");
     configExec(db, ["set", "projects.example.max_workers", "6"]);
     await worker("sude-one");
     await worker("sude-two");

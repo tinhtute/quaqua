@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { checkSpawn, resolve, type Actor, type Role } from "../../governance/authority/policy.js";
+import { checkSpawn, refuse, resolve, type Actor, type Role } from "../../governance/authority/policy.js";
 import { checkWorkerCap } from "../../governance/authority/protocol.js";
 import { callerClaim, CliError, type CliEnv, type CommandRun } from "../../cli/index.js";
 import { kind as configKind, orchestratorCap, PROJECT_CAP_KEY, purposeKind, resolveSpawn, setting, workerCap, type WorkerCap } from "../../governance/config/index.js";
@@ -191,12 +191,14 @@ function hasStaleProtocol(repo: string): boolean {
  * the file's worker_cap to `limits.max_workers_per_project`, so it refuses instead and names the row
  * to set. With a row in place the file is only noise: warn once per process.
  */
-function checkStaleProtocol(repo: string, slug: string, cap: WorkerCap): void {
+function checkStaleProtocol(db: DatabaseSync, owner: string, repo: string, slug: string, cap: WorkerCap): void {
   if (!hasStaleProtocol(repo)) return;
-  const set = `quaqua config set ${PROJECT_CAP_KEY(slug)} <n>`;
+  const key = PROJECT_CAP_KEY(slug);
   if (cap.source === "inherited") {
-    fail(`refused: ${staleProtocolPath(repo)} still sets a worker cap and ${PROJECT_CAP_KEY(slug)} is not in the config database.\n`
-      + `the engine no longer reads that file: run \`${set}\` with its worker_cap, then delete the file`);
+    const reason = `${staleProtocolPath(repo)} still sets a worker cap and ${key} is not in the config database: `
+      + `run \`quaqua config set ${key} <n>\` with its worker_cap, then delete the file`;
+    refuse(db, owner, "spawn", "peer", reason);
+    fail(`refused: ${reason}`);
   }
   if (staleProtocolWarned.has(repo)) return;
   staleProtocolWarned.add(repo);
@@ -306,7 +308,7 @@ export async function runWorker(ctx: Ctx, args: readonly string[]): Promise<Work
     checkCap(ctx.db, caller, owner, kind);
     const cap = wrap(() => workerCap(ctx.db, slug), "config: ");
     checkLegacyCap(slug, cap);
-    checkStaleProtocol(repo, slug, cap);
+    checkStaleProtocol(ctx.db, owner, repo, slug, cap);
     if (cap.cap !== cap.requested) {
       console.error(`warning: ${cap.key} is ${cap.requested}, above ${cap.ceiling.key} ${cap.ceiling.value}; ${name} is held to ${cap.cap}`);
     }
