@@ -20,11 +20,11 @@ none
 ## Lessons
 none
 `;
-const BARE = "DISPUTED\n## Changes\nsee above\n## Risks\nnone\n## Lessons\nnone\n";
+const BARE = "DISPUTED — the brief's premise is wrong\n## Changes\nsee above\n## Risks\nnone\n## Lessons\nnone\n";
 const observation = { elapsedSec: 2, budgetSec: 600, sinceChangeSec: 0, idleSec: 0 };
 
 describe("report outcome guard", () => {
-  it("accepts a conforming report and refuses a bare-status report with a named diagnostic", () => {
+  it("accepts a conforming report and names the rule when line 1 is neither form", () => {
     // Direction 1: a conforming report still finishes the run.
     expect(reportWellFormed(CONFORMING)).toBe(true);
     expect(decide({ ...observation, report: CONFORMING })).toBe(Exit.ReportReady);
@@ -33,12 +33,16 @@ describe("report outcome guard", () => {
     expect(reportWellFormed("## Findings\nnone\n\nVerdict: clean")).toBe(true);
     expect(reportWellFormed("## Findings\n- [major] x\n\nVerdict: 2 findings")).toBe(true);
 
-    // Direction 2: a bare status word plus a Lessons heading is refused, not accepted.
+    // Direction 2: a first line that is not a bare outcome word and carries more than the word is
+    // refused, not accepted.
     expect(reportWellFormed(BARE)).toBe(false);
     expect(decide({ ...observation, report: BARE })).toBe(Exit.MalformedReport);
     expect(decide({ ...observation, report: BARE })).not.toBe(Exit.ReportReady);
-    expect(reportWellFormed("COMPLETE\n## Lessons\nnone\n")).toBe(false);
     expect(reportWellFormed("Outcome: MAYBE\n## Lessons\nnone\n")).toBe(false);
+
+    // A bare outcome word alone on line 1 is the header, so the run finishes without a hand rewrite.
+    expect(reportWellFormed("COMPLETE\n## Lessons\nnone\n")).toBe(true);
+    expect(decide({ ...observation, report: "COMPLETE\n## Lessons\nnone\n" })).toBe(Exit.ReportReady);
 
     // The caller's diagnostic names the report path, the broken rule and the next action.
     expect(refusal).toBeDefined();

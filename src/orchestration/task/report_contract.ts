@@ -25,7 +25,9 @@ export function reportSkeleton(): string {
 }
 
 export function reportAsk(name: string): string {
-  return `When done, write a report shaped exactly like this skeleton to a temp file and rename it to ~/quaqua/runs/${name}.md (publish it atomically, never a partial file); reply only the path.\n${reportSkeleton()}`;
+  return `When done, write a report shaped exactly like this skeleton to a temp file and rename it to ~/quaqua/runs/${name}.md (publish it atomically, never a partial file); reply only the path. `
+    + "Line 1 is the header and must read exactly `Outcome: <word>` — the field name `Outcome:` at column 1, a colon, then one word from the list, never the word alone.\n"
+    + `${reportSkeleton()}`;
 }
 
 export function verdictLine(text: string): string | undefined {
@@ -64,13 +66,24 @@ export function disputes(text: string): boolean {
 
 const OUTCOME_WORDS: ReadonlySet<string> = new Set(OUTCOME_VALUES);
 
-function outcomeLine(text: string): string | undefined {
-  return text.split(/\r?\n/).find((line) => line.startsWith(OUTCOME_FIELD)
-    && OUTCOME_WORDS.has(line.slice(OUTCOME_FIELD.length).trim().split(/\s+/u)[0] ?? ""));
+/**
+ * The outcome a report declares, in either accepted shape: the `Outcome: <word>` field anywhere at
+ * column 1 (its trimmed tail, so `Outcome: no   changes` still reads as NO_CHANGES), or line 1 being
+ * exactly one word from OUTCOME_VALUES — a worker who writes the bare word (`COMPLETE`) instead of
+ * the field form (`Outcome: COMPLETE`). A word outside OUTCOME_VALUES, a first line carrying
+ * anything besides that single word, and a header-less report stay refused.
+ */
+export function outcomeWord(text: string): string | undefined {
+  const lines = text.split(/\r?\n/);
+  const bare = (lines[0] ?? "").trim();
+  if (OUTCOME_WORDS.has(bare)) return bare;
+  return lines.map((line) => (line.startsWith(OUTCOME_FIELD) ? line.slice(OUTCOME_FIELD.length).trim() : ""))
+    .find((value) => OUTCOME_WORDS.has(value.split(/\s+/u)[0] ?? "")
+      || value.split(/\s+/u).join("_").toUpperCase() === "NO_CHANGES");
 }
 
 export function wellFormed(text: string): boolean {
-  return verdictLine(text) !== undefined || outcomeLine(text) !== undefined;
+  return verdictLine(text) !== undefined || outcomeWord(text) !== undefined;
 }
 
 const clip = (text: string): string => text.length > 80 ? `${text.slice(0, 79)}…` : text;
