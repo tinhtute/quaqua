@@ -67,19 +67,39 @@ export function disputes(text: string): boolean {
 const OUTCOME_WORDS: ReadonlySet<string> = new Set(OUTCOME_VALUES);
 
 /**
- * The outcome a report declares, in either accepted shape: the `Outcome: <word>` field anywhere at
- * column 1 (its trimmed tail, so `Outcome: no   changes` still reads as NO_CHANGES), or line 1 being
- * exactly one word from OUTCOME_VALUES — a worker who writes the bare word (`COMPLETE`) instead of
- * the field form (`Outcome: COMPLETE`). A word outside OUTCOME_VALUES, a first line carrying
- * anything besides that single word, and a header-less report stay refused.
+ * A field tail the contract accepts, as written: an outcome word, or the spaced NO_CHANGES the
+ * outcome judge already normalised (`Outcome: no changes`, any case). Any other value is undefined.
+ */
+function outcomeValue(tail: string): string | undefined {
+  const value = tail.trim();
+  if (OUTCOME_WORDS.has(value.split(/\s+/u)[0] ?? "")) return value;
+  return value.split(/\s+/u).join("_").toUpperCase() === "NO_CHANGES" ? value : undefined;
+}
+
+/**
+ * The line that declares a report's outcome, in either accepted shape: line 1 being exactly one word
+ * from OUTCOME_VALUES at column 1 — a worker who writes the bare word (`COMPLETE`) instead of the
+ * field form — or the first `Outcome: <word>` field at column 1. Line 1 keeps its leading space and
+ * BOM (`   BLOCKED`, `\uFEFFCOMPLETE`) and only its trailing space is trimmed, so the bare word is
+ * column 1 or nothing; a later field still declares the outcome when line 1 declares none.
+ */
+export function outcomeSource(text: string): string | undefined {
+  const all = text.split(/\r?\n/);
+  const bare = (all[0] ?? "").trimEnd();
+  if (OUTCOME_WORDS.has(bare)) return bare;
+  return all.find((line) => line.startsWith(OUTCOME_FIELD)
+    && outcomeValue(line.slice(OUTCOME_FIELD.length)) !== undefined);
+}
+
+/**
+ * The outcome a report declares, read from {@link outcomeSource}: line 1's bare word, or the field's
+ * tail as written (so `Outcome: no   changes` reaches the judge that normalises it). Undefined when
+ * neither shape carries a value the contract accepts.
  */
 export function outcomeWord(text: string): string | undefined {
-  const lines = text.split(/\r?\n/);
-  const bare = (lines[0] ?? "").trim();
-  if (OUTCOME_WORDS.has(bare)) return bare;
-  return lines.map((line) => (line.startsWith(OUTCOME_FIELD) ? line.slice(OUTCOME_FIELD.length).trim() : ""))
-    .find((value) => OUTCOME_WORDS.has(value.split(/\s+/u)[0] ?? "")
-      || value.split(/\s+/u).join("_").toUpperCase() === "NO_CHANGES");
+  const line = outcomeSource(text);
+  if (line === undefined) return undefined;
+  return line.startsWith(OUTCOME_FIELD) ? outcomeValue(line.slice(OUTCOME_FIELD.length)) : line;
 }
 
 export function wellFormed(text: string): boolean {

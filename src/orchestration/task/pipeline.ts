@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { ActivityRequest, ActivityResult, StepDecision, Workflow, WorkflowContext, WorkflowEvent } from "../../core/engine/index.js";
 import { isNoChanges, PASSING_LEVELS, reportField, stringField, verifiedLineAsk } from "./worker_flow.js";
+import { outcomeWord } from "./report_contract.js";
 
 export const PIPELINE_KIND = "pipeline";
 export const TIMEOUT = 10;
@@ -235,7 +236,7 @@ function reopen(s: PipelineState, ctx: WorkflowContext, contract: ReviewContract
 }
 
 function unfinished(text: string): string | null {
-  const [outcome] = reportField(text, "Outcome:").split(/\s+/);
+  const [outcome] = (outcomeWord(text) ?? "").split(/\s+/);
   if (["BLOCKED", "DISPUTED", "REOPEN_REQUEST", "DEPENDENCY_REQUEST"].includes(outcome ?? "")) return `the report ends in ${outcome}`;
   let blockers = false;
   for (const line of text.split(/\r?\n/)) {
@@ -294,7 +295,7 @@ function onReport(s: PipelineState, content: string, contract: ReviewContract): 
     s.plan_report = s.report;
     return block(s, from, "plan", BLOCK_PLAN_READY, `plan-ready: approve ${s.report} then resume: quaqua pipeline --resume ${s.input.task}`);
   }
-  if (from === "build" && isNoChanges(reportField(content, "Outcome:"))) s.adopt_tip = true;
+  if (from === "build" && isNoChanges(outcomeWord(content) ?? "")) s.adopt_tip = true;
   else {
     const [level = "", sha = ""] = reportField(content, "Verified:").split(/\s+/);
     if (!PASSING_LEVELS.includes(level)) return block(s, from, "restart", BLOCK_NOT_VERIFIED, `no passing Verified level (got '${level}')`);

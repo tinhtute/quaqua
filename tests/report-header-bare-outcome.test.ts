@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { reportAsk } from "../src/orchestration/task/report_contract.js";
+import { outcomeWord, reportAsk } from "../src/orchestration/task/report_contract.js";
 import { composePromptBody, decide, Exit, reportWellFormed } from "../src/orchestration/task/prompt.js";
 import { judgeWorkerReport, outcomeOf } from "../src/orchestration/task/worker_flow.js";
 
@@ -53,6 +53,40 @@ describe("report header: a bare outcome word on line 1", () => {
     expect((bare as { output: { outcome: string } }).output.outcome).toBe("verified");
     expect(outcomeOf((judgeWorkerReport(`DEPENDENCY_REQUEST\n${BODY}`) as { code: number }).code))
       .toBe("dependency_request");
+  });
+
+  it("reads line 1 at column 1 only, and still reads it through CRLF", () => {
+    // The rule is column 1: a leading space, a BOM or an indented field is not the header.
+    expect(reportWellFormed("COMPLETE\r\n## Lessons\r\nnone\r\n")).toBe(true);
+    expect(reportWellFormed("COMPLETE   \n## Lessons\nnone\n")).toBe(true);
+    expect(reportWellFormed("   COMPLETE\n## Lessons\nnone\n")).toBe(false);
+    expect(reportWellFormed("\uFEFFCOMPLETE\n## Lessons\nnone\n")).toBe(false);
+    expect(reportWellFormed("   Outcome: COMPLETE\n## Lessons\nnone\n")).toBe(false);
+    expect(outcomeWord("\uFEFFCOMPLETE\n## Lessons\nnone\n")).toBeUndefined();
+    expect(outcomeWord("   COMPLETE\n## Lessons\nnone\n")).toBeUndefined();
+    expect(decide({ ...observation, report: "   COMPLETE\n## Lessons\nnone\n" })).toBe(Exit.MalformedReport);
+  });
+
+  it("keeps the NO_CHANGES field the judge already spelled with a space", () => {
+    // This commit widened the field branch too: `Outcome: no changes` used to be refused by the
+    // gate while the outcome judge read it as no_changes. Both now read it, in any case.
+    for (const text of ["Outcome: no changes\n## Lessons\nnone\n", "Outcome: No   Changes\n## Lessons\nnone\n"]) {
+      expect(reportWellFormed(text)).toBe(true);
+      expect(judgeWorkerReport(text)).toMatchObject({ kind: "Complete", output: { outcome: "no_changes" } });
+    }
+    expect(reportWellFormed("Outcome: done\n## Lessons\nnone\n")).toBe(false);
+  });
+
+  it("pins the order rule: line 1 beats a later field, and the first valid field beats an invalid one", () => {
+    const verified = `Verified: unit-test-verified ${sha}`;
+    // A bare line 1 wins, so a worker cannot overwrite its own header with a later field.
+    expect(outcomeWord(`BLOCKED\nOutcome: COMPLETE\n${verified}\n`)).toBe("BLOCKED");
+    expect(judgeWorkerReport(`BLOCKED\nOutcome: COMPLETE\n${verified}\n`)).toMatchObject({ kind: "Fail", code: 14 });
+    // An invalid field is skipped rather than read: this probe used to reach code 13, now 14.
+    expect(outcomeWord("Outcome: MAYBE\nOutcome: BLOCKED\n")).toBe("BLOCKED");
+    expect(judgeWorkerReport("Outcome: MAYBE\nOutcome: BLOCKED\n## Lessons\nnone\n"))
+      .toMatchObject({ kind: "Fail", code: 14 });
+    expect(judgeWorkerReport("Outcome: MAYBE\n## Lessons\nnone\n")).toMatchObject({ kind: "Fail", code: 13 });
   });
 
   it("asks for the exact line-1 form in the prompt the engine sends a worker", () => {
