@@ -1,6 +1,6 @@
 {
   "name": "quaqua",
-  "version": "3.3.0",
+  "version": "4.0.0",
   "description": "Quaqua SLP orchestration engine (TypeScript / Bun)",
   "private": true,
   "type": "module",
