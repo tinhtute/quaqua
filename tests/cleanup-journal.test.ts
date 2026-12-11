@@ -133,6 +133,17 @@ it("keeps all lines from a concurrent appender", async () => {
   expect(result.filter((l) => l === "- seed")).toHaveLength(1);
 });
 
+it("records a bare outcome word on line 1 as the report's outcome, not 'no Outcome line'", () => {
+  // #400: a finished run whose report was accepted with a bare header must not land in memory as
+  // an outcome-less run.
+  put(`runs/${NAME}.md`, "COMPLETE\n## Lessons\nnone\n");
+  expect(clean().line).toBe(`- [engine] sude-thing cleanup: COMPLETE ${SHA} · raw/2026-11-19-engine-thing.md`);
+  put("runs/sude-gone.md", "BLOCKED\n## Blockers\nwaiting on the registry\n## Lessons\nnone\n");
+  const blocked = cleanup(runs, repo, "sude-gone", SHA, DAY);
+  expect(blocked.line).toContain("cleanup: BLOCKED " + SHA);
+  expect(blocked.line).not.toContain("no Outcome line");
+});
+
 it("screens a synthetic secret and keeps the raw cite for long outcomes", () => {
   put(`runs/${NAME}.md`, "Outcome: COMPLETE ghp_" + "A".repeat(38) + "\n");
   expect(clean().line).toBe("- [engine] sude-thing cleanup: abc1234 · raw/2026-11-19-engine-thing.md");

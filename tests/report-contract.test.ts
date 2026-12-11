@@ -14,9 +14,13 @@ describe("report contract", () => {
     "## Findings\nnone\n  verdict: clean\n",
   ])("accepts machine-readable fields: %j", (report) => expect(reportWellFormed(report)).toBe(true));
 
+  it.each([
+    "DISPUTED\n## Lessons\nnone\n",
+  ])("accepts a bare outcome word on line 1: %j", (report) => expect(reportWellFormed(report)).toBe(true));
+
   it("rejects empty, prose-only and the two legacy unstructured reports", () => {
     const fixtures = new URL("./fixtures/real-reports/", import.meta.url);
-    for (const report of ["", "I looked at it and it seems fine.\n", "## Lessons\nnone", "DISPUTED\n## Lessons\nnone\n",
+    for (const report of ["", "I looked at it and it seems fine.\n", "## Lessons\nnone", "MAYBE\n## Lessons\nnone\n",
       ...["sude-dropomp.md", "sude-harnessdyn.md"].map((name) => fs.readFileSync(new URL(name, fixtures), "utf8"))]) {
       expect(reportWellFormed(report)).toBe(false);
     }

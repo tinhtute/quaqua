@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "../../core/db/sqlite.js";
 import { pathToFileURL } from "node:url";
 import { DB_FILE, liveDbOpenRefused } from "../../core/db/path.js";
+import { outcomeWord } from "../../orchestration/task/report_contract.js";
 
 const DAY_SECS = 86_400;
 const dateDays = ([year, month, day]: readonly number[]) => Date.UTC(year!, month! - 1, day!) / (DAY_SECS * 1_000);
@@ -34,6 +35,18 @@ const git = (repo: string, args: string[]) => spawnSync("git", ["-C", repo, ...a
 const noDispute = new Set(["none", "n/a", "nothing", "no challenge", "no challenges", "no dispute", "nothing disputed"]);
 const contrast = new Set(["but", "however", "except", "although", "though", "yet", "wrong", "missing", "not", "no",
   "false", "fails", "failed", "mismatch"]);
+
+/**
+ * A report an accept cites declares BLOCKED or DISPUTED — in either header shape the contract reads
+ * (the `outcomeWord` line 1, bare or field) and, because this is a flag and not the gate, still when
+ * the field is indented or lower-cased.
+ */
+function blockedOutcome(text: string): "BLOCKED" | "DISPUTED" | undefined {
+  const word = outcomeWord(text)?.split(/\s+/u)[0]?.toUpperCase();
+  if (word === "BLOCKED" || word === "DISPUTED") return word;
+  const loose = /^\s*Outcome:\s*(blocked|disputed)\b/im.exec(text)?.[1]?.toUpperCase();
+  return loose === "BLOCKED" || loose === "DISPUTED" ? loose : undefined;
+}
 
 export function disputes(text: string): boolean {
   const rows = lines(text);
@@ -139,8 +152,8 @@ function mailChecks(root: string, runsDir: string, nowSecs: number): string[] {
         }
         if (entry.kind !== "accept") continue;
         for (const file of cited.filter(f => f.startsWith("runs/"))) {
-          const match = /^\s*Outcome:\s*(blocked|disputed)/im.exec(read(citationPath(file)) ?? "");
-          if (match) flags.push(`- mail #${entry.id} (${sender}): accept cites '${file}' with Outcome: ${match[1]!.toUpperCase()}`);
+          const outcome = blockedOutcome(read(citationPath(file)) ?? "");
+          if (outcome) flags.push(`- mail #${entry.id} (${sender}): accept cites '${file}' with Outcome: ${outcome}`);
         }
       }
       if (nowSecs - Math.max(0, Math.floor(group.at(-1)!.created_ms / 1_000)) < DAY_SECS) continue;

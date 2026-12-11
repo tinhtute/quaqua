@@ -232,6 +232,16 @@ describe("T9 retention loops and local tools", () => {
     expect(readFileSync(out, "utf8")).toContain(`${live}\n\n## Workers\n- none\n\nVerdict: 1 findings`);
   });
 
+  it("flags an accept that cites a report whose line 1 is a bare BLOCKED or DISPUTED", () => {
+    writeFileSync(path.join(ws.runsDir(), "sude-gone.md"), "BLOCKED\n## Blockers\nwaiting on the registry\n");
+    writeFileSync(path.join(ws.runsDir(), "sude-wrong.md"), "DISPUTED\n## Challenge\nnone\n");
+    db.exec("INSERT INTO mail (sender, recipient, kind, body, created_ms) VALUES ('lead','cos','accept','see runs/sude-gone.md and runs/sude-wrong.md',1)");
+    expect(runDeterministicPrechecksAt(ws.root, [2026, 11, 29], Date.now() / 1000)).toEqual([
+      "- mail #1 (lead): accept cites 'runs/sude-gone.md' with Outcome: BLOCKED",
+      "- mail #1 (lead): accept cites 'runs/sude-wrong.md' with Outcome: DISPUTED",
+    ]);
+  });
+
   it("audits pipeline reports and mail in the daemon's relocated runs directory", async () => {
     const now = Date.now();
     db.exec("INSERT INTO mail (sender, recipient, kind, body, created_ms) VALUES ('lead','cos','handoff','see runs/pipeline-port.md and runs/missing.md',1)");

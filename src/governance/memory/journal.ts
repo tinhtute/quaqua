@@ -3,6 +3,7 @@ import {
   readSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
+import { OUTCOME_FIELD, outcomeSource } from "../../orchestration/task/report_contract.js";
 import { LINE_CAP, screenLine } from "./caps.js";
 import { samePath } from "./fence.js";
 import { chars, isDir, lines, names, readText, take, trim } from "./text.js";
@@ -36,9 +37,17 @@ function slugOf(root: string, repo: string): string {
   return active.length === 1 ? active[0]!.slug : fallback;
 }
 
+/**
+ * The outcome a cleanup line records, read the way the gate and the outcome judge read it — a bare
+ * word on line 1 counts the same as the `Outcome:` field, so an accepted report never lands in
+ * memory as "no Outcome line". A report whose field is not a recognised word still records what it
+ * wrote, because the cleanup line is a note and not the gate.
+ */
 function outcomeOf(report: string): string | undefined {
-  const line = lines(report).find((l) => l.startsWith("Outcome:"));
-  return line && take(trim(line.slice("Outcome:".length)), 80) || undefined;
+  const line = outcomeSource(report) ?? lines(report).find((l) => l.startsWith(OUTCOME_FIELD));
+  if (line === undefined) return undefined;
+  const tail = trim(line.startsWith(OUTCOME_FIELD) ? line.slice(OUTCOME_FIELD.length) : line);
+  return tail && take(tail, 80) || undefined;
 }
 
 function appendOnce(root: string, date: string, line: string, cite?: string): boolean {

@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { type Activity, ActivityError, type ActivityRequest, type ActivityResult } from "../../core/engine/activity.js";
 import type { StepDecision, Workflow, WorkflowContext, WorkflowEvent } from "../../core/engine/workflow.js";
 import { type HerdrClient, promptLanded } from "../herdr/index.js";
+import { outcomeWord } from "./report_contract.js";
 
 export const WORKER_KIND = "worker_flow";
 export const WORKER_VERB = "task.start";
@@ -73,7 +74,7 @@ function failed(code: number, reason: string): Decision {
 }
 
 export function judgeWorkerReport(report: string): Decision {
-  const outcome = reportField(report, "Outcome:");
+  const outcome = outcomeWord(report) ?? "";
   if (isNoChanges(outcome)) return { kind: "Complete", output: { outcome: "no_changes", candidate_sha: null } };
   const [word] = outcome.split(/\s+/);
   switch (word) {
