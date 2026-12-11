@@ -15,7 +15,7 @@ import {
   type JsonValue,
 } from "../core/rpc/index.js";
 
-export const VERSION = "3.3.0";
+export const VERSION = "4.0.0";
 
 export interface CliEnv {
   runsDir: string;

@@ -171,7 +171,7 @@ refused untouched, and re-running is a no-op.
 Each release carries a `quaqua-<tag>.tar.gz` bundle (`dist/`, `templates/`, `package.json`, `bun.lock`) with a `.sha256` checksum next to it. Requires [Bun](https://bun.sh) >= 1.2:
 
 ```bash
-tag=v3.3.0
+tag=v4.0.0
 base="https://github.com/tinhtute/quaqua/releases/download/${tag}"
 curl -fsSLO "${base}/quaqua-${tag}.tar.gz"
 curl -fsSLO "${base}/quaqua-${tag}.tar.gz.sha256"

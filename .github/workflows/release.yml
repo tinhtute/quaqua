@@ -1,6 +1,6 @@
 name: Release
 
-# A tag push is the only trigger: `git tag v3.3.0 && git push origin v3.3.0`
+# A tag push is the only trigger: `git tag v4.0.0 && git push origin v4.0.0`
 # builds the TypeScript/Bun distribution, packages it with its checksum, and
 # publishes it as a GitHub release. Re-running the job for the same tag
 # converges on the same release: existing assets are overwritten in place.
